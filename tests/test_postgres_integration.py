@@ -38,9 +38,9 @@ def test_postgres_migrations_reapply_and_rollback(postgres_db):
 
     runner = MigrationRunner(postgres_db, Path(__file__).resolve().parents[1] / "migrations")
     assert runner.up() == []
-    assert runner.status()["applied_count"] == 2
-    assert runner.rollback_last() == "002_workflow_jobs_and_vision"
-    assert runner.up() == ["002_workflow_jobs_and_vision"]
+    assert runner.status()["applied_count"] == 3
+    assert runner.rollback_last() == "003_workflow_operations"
+    assert runner.up() == ["003_workflow_operations"]
 
 
 def test_postgres_checksum_drift_is_detected(postgres_db):
@@ -49,7 +49,7 @@ def test_postgres_checksum_drift_is_detected(postgres_db):
     runner = MigrationRunner(postgres_db, Path(__file__).resolve().parents[1] / "migrations")
     postgres_db.execute(
         "UPDATE schema_migrations SET checksum = ? WHERE version = ?",
-        ("0" * 64, "002_workflow_jobs_and_vision"),
+        ("0" * 64, "003_workflow_operations"),
     )
     with pytest.raises(MigrationChecksumError):
         runner.up()

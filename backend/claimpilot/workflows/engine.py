@@ -234,7 +234,7 @@ class WorkflowEngine:
         run_id: str | None = None,
     ) -> dict[str, Any]:
         spec = WorkflowSpec.model_validate(workflow_row["spec"])
-        waves = validate_workflow_spec(spec)
+        waves = validate_workflow_spec(spec, enforce_safety=True)
 
         initial_state: dict[str, Any] = {}
         completed_steps: set[str] = set()

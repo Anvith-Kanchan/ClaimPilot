@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+from claimpilot.domain.exceptions import WorkflowValidationError
+from claimpilot.domain.schemas import WorkflowCondition, WorkflowStepSpec
+from claimpilot.workflows.compiler import compile_natural_language_workflow, default_workflow_spec, validate_workflow_spec
+from claimpilot.workflows.engine import evaluate_condition
+
+
+def test_recursive_conditions_all_any_not_and_safe_operators():
+    context = {
+        "intake": {"incident_type": "theft", "detected_zones": ["windshield"]},
+        "assessment": {"settlement": {"net_payable_estimate": "12500.00"}},
+        "doc_extraction": {"missing_docs": ["FIR"]},
+    }
+    condition = WorkflowCondition.model_validate({
+        "all": [
+            {"any": [
+                {"field": "intake.incident_type", "operator": "==", "value": "theft"},
+                {"field": "intake.incident_type", "operator": "==", "value": "fire"},
+            ]},
+            {"not": {"field": "assessment.settlement.net_payable_estimate", "operator": ">", "value": "15000"}},
+            {"field": "doc_extraction.missing_docs", "operator": "contains", "value": "FIR"},
+        ]
+    })
+    assert evaluate_condition(condition, context)
+    assert not evaluate_condition(WorkflowCondition(field="missing.path", operator="exists"), context)
+    assert evaluate_condition(WorkflowCondition(field="missing.path", operator="not_exists"), context)
+    assert evaluate_condition(WorkflowCondition(field="intake.incident_type", operator="regex", value="^theft$"), context)
+    assert not evaluate_condition(WorkflowCondition(field="intake.incident_type", operator="regex", value="(a+)+$"), context)
+
+
+def test_nl_compiler_creates_theft_else_merge_and_senior_assignment():
+    spec = compile_natural_language_workflow(
+        "If theft or fire, require FIR and flag fraud for SIU; else log a compliance note. "
+        "If estimated settlement exceeds INR 75,000, assign a senior surveyor. "
+        "Always run checker before notifying. Use 4 retries and parallel processing."
+    )
+    by_id = {step.id: step for step in spec.steps}
+    assert by_id["siu_escalation"].tool == "flag_fraud_siu"
+    assert by_id["non_siu_branch"].condition.not_condition is not None
+    assert by_id["investigation_merge"].branch_mode == "ANY_DEP_SUCCEEDS"
+    assert by_id["senior_surveyor"].tool == "assign_senior_surveyor"
+    assert all(step.retry_policy.max_attempts == 4 for step in spec.steps)
+    validate_workflow_spec(spec, enforce_safety=True)
+
+
+def test_nl_compiler_builds_glass_fast_track_skip_evidence_path():
+    spec = compile_natural_language_workflow(
+        "If glass-only under INR 15,000, skip evidence deep scan and fast-track candidate to handler. "
+        "Always run checker before notifying."
+    )
+    by_id = {step.id: step for step in spec.steps}
+    assert by_id["evidence"].condition.not_condition is not None
+    assert by_id["evidence"].depends_on == ["doc_extraction"]
+    assert by_id["assessment"].branch_mode == "ANY_DEP_SUCCEEDS"
+    assert by_id["glass_fast_track"].tool == "check_glass_fast_track"
+    validate_workflow_spec(spec, enforce_safety=True)
+
+
+def test_safety_gate_rejects_autonomous_decision_unknown_field_missing_checker_and_missing_policy():
+    spec = default_workflow_spec()
+    bad = spec.model_copy(deep=True)
+    bad.steps[-1].params["status"] = "APPROVED"
+    with pytest.raises(WorkflowValidationError, match="terminal decision"):
+        validate_workflow_spec(bad, enforce_safety=True)
+
+    bad = spec.model_copy(deep=True)
+    bad.steps[-1].condition = WorkflowCondition(field="assessment.settelment.unknown", operator="exists")
+    with pytest.raises(WorkflowValidationError, match="Unknown condition field"):
+        validate_workflow_spec(bad, enforce_safety=True)
+
+    bad = spec.model_copy(deep=True)
+    bad.steps = [step for step in bad.steps if step.tool not in {"checker_verify", "notify_customer"}]
+    with pytest.raises(WorkflowValidationError, match="checker_verify"):
+        validate_workflow_spec(bad, enforce_safety=True)
+
+    bad = default_workflow_spec()
+    next(step for step in bad.steps if step.id == "policy_check").tool = "extract_documents"
+    with pytest.raises(WorkflowValidationError, match="verify_policy"):
+        validate_workflow_spec(bad, enforce_safety=True)
+
+
+def test_engine_branch_join_and_simulation_is_side_effect_free(app):
+    theft = WorkflowCondition(field="intake.incident_type", operator="==", value="theft")
+    spec = default_workflow_spec()
+    spec.steps.extend([
+        WorkflowStepSpec(id="theft_path", name="Theft path", tool="flag_fraud_siu",
+                         depends_on=["intake"], condition=theft),
+        WorkflowStepSpec(id="non_theft_path", name="Non-theft path", tool="log_compliance_note",
+                         depends_on=["intake"], condition=WorkflowCondition(not_condition=theft)),
+        WorkflowStepSpec(id="branch_join", name="Merge", tool="log_compliance_note",
+                         depends_on=["theft_path", "non_theft_path"], branch_mode="ANY_DEP_SUCCEEDS"),
+    ])
+    validate_workflow_spec(spec, enforce_safety=True)
+    result = app.engine.simulate_spec(spec, {"intake": {"incident_type": "collision"}})
+    statuses = {item["step_id"]: item["status"] for item in result["steps"]}
+    assert statuses["theft_path"] == "WOULD_SKIP"
+    assert statuses["non_theft_path"] == "WOULD_RUN"
+    assert statuses["branch_join"] == "WOULD_RUN"
+
+
+def test_tools_persist_siu_assignment_and_compliance_records(app):
+    from claimpilot.agents.tools import ToolContext, assign_senior_surveyor, flag_fraud_siu, log_compliance_note
+
+    policy = app.repo.get_policy("pol_comp_zerodep_01")
+    claim = app.repo.create_claim({
+        "policy_id": policy["id"], "customer_id": policy["user_id"], "language": "en",
+        "status": "PROCESSING", "incident_date": "2026-12-10",
+        "incident_location": "Bengaluru", "incident_description": "Front bumper damaged in collision.",
+        "damaged_zones": ["front_bumper"], "workflow_id": app.repo.get_active_workflow()["id"],
+        "workflow_version": 1,
+    })
+    ctx = ToolContext(claim=claim, policy=policy, documents=[], repo=app.repo,
+                      settings=app.settings, trace_id="trace-workflow-tools")
+    siu = flag_fraud_siu(ctx, {"reason": "Duplicate evidence"})
+    assignment = assign_senior_surveyor(ctx, {"reason": "High value"})
+    note = log_compliance_note(ctx, {"reference": "OPS-01", "category": "PROCESS", "note": "Reviewed"})
+    assert siu["priority"] == "URGENT"
+    assert app.repo.db.fetchone("SELECT id FROM claim_escalations WHERE id = ?", (siu["escalation_id"],))
+    assert app.repo.db.fetchone("SELECT id FROM claim_assignments WHERE id = ?", (assignment["assignment_id"],))
+    assert app.repo.db.fetchone("SELECT id FROM claim_compliance_notes WHERE id = ?", (note["note_id"],))
+    assert app.repo.get_claim(claim["id"])["priority"] == "URGENT"
+
+
+def test_admin_workflow_apis_rbac_validate_generate_save_and_simulate(client, admin_headers, customer_headers):
+    spec = default_workflow_spec().model_dump(mode="json", by_alias=True)
+    assert client.get("/api/v1/workflows/tools", headers=customer_headers).status_code == 403
+
+    catalog = client.get("/api/v1/workflows/tools", headers=admin_headers)
+    assert catalog.status_code == 200
+    names = {item["name"] for item in catalog.get_json()["tools"]}
+    assert {"flag_fraud_siu", "assign_senior_surveyor", "check_glass_fast_track"} <= names
+
+    validation = client.post("/api/v1/workflows/validate", headers=admin_headers, json={"spec": spec})
+    assert validation.status_code == 200 and validation.get_json()["valid"] is True
+
+    generated = client.post(
+        "/api/v1/workflows/generate", headers=admin_headers,
+        json={"description_nl": "If theft or fire flag fraud for SIU, else log a compliance note. Always run checker before notifying."},
+    )
+    assert generated.status_code == 200, generated.get_data(as_text=True)
+
+    saved = client.post("/api/v1/workflows/save", headers=admin_headers, json={
+        "name": "visual_editor_test", "description_nl": "Saved from workflow editor",
+        "spec": generated.get_json()["spec"], "activate": False,
+    })
+    assert saved.status_code == 201, saved.get_data(as_text=True)
+    saved_spec = saved.get_json()["workflow"]["spec"]
+    assert saved_spec["steps"][-1]["tool"] == "log_compliance_note"
+
+    simulation = client.post("/api/v1/workflows/simulate", headers=admin_headers, json={
+        "spec": saved_spec,
+        "sample_context": {"intake": {"incident_type": "collision", "detected_zones": ["front_bumper"]}},
+    })
+    assert simulation.status_code == 200
+    assert all(row["status"] in {"WOULD_RUN", "WOULD_SKIP"} for row in simulation.get_json()["steps"])

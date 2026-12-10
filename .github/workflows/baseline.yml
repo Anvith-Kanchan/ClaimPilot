@@ -64,3 +64,7 @@ jobs:
         env:
           PYTHONPATH: backend
         run: python -m pytest -v tests/test_ocr_and_vision.py
+      - name: Gate 4 - workflow compiler, branching and admin APIs
+        env:
+          PYTHONPATH: backend
+        run: python -m pytest -v tests/test_workflow_compiler_and_branching.py
