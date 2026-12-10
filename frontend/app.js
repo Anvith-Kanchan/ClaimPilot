@@ -672,6 +672,37 @@
     svg.setAttribute("width", String(width));
     svg.setAttribute("height", String(height));
     const paths = [];
+    const byId = new Map(spec.steps.map((step) => [step.id, step]));
+    const waveDepth = new Map();
+    function getWave(step, stack) {
+      if (waveDepth.has(step.id)) return waveDepth.get(step.id);
+      if (stack.has(step.id)) return 0;
+      stack.add(step.id);
+      const parents = (step.depends_on || []).map((id) => getWave(byId.get(id) || { id: id, depends_on: [] }, stack));
+      const result = parents.length ? Math.max.apply(null, parents) + 1 : 0;
+      stack.delete(step.id);
+      waveDepth.set(step.id, result);
+      return result;
+    }
+    const groupedWaves = new Map();
+    spec.steps.forEach((step) => {
+      const wave = getWave(step, new Set());
+      const p = positions.get(step.id);
+      const group = groupedWaves.get(wave) || { minX: p.x, minY: p.y, maxX: p.x + 190, maxY: p.y + 96 };
+      group.minX = Math.min(group.minX, p.x);
+      group.minY = Math.min(group.minY, p.y);
+      group.maxX = Math.max(group.maxX, p.x + 190);
+      group.maxY = Math.max(group.maxY, p.y + 96);
+      groupedWaves.set(wave, group);
+    });
+    Array.from(groupedWaves.entries()).sort((a, b) => a[0] - b[0]).forEach(([wave, group]) => {
+      const x = group.minX - 16;
+      const y = group.minY - 18;
+      const w = group.maxX - group.minX + 32;
+      const h = group.maxY - group.minY + 34;
+      paths.push('<rect class="workflow-wave-box" x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '"></rect>');
+      paths.push('<text class="workflow-wave-label" x="' + (x + 9) + '" y="' + (y + 13) + '">WAVE ' + (wave + 1) + "</text>");
+    });
     spec.steps.forEach((step) => {
       (step.depends_on || []).forEach((dependency) => {
         const from = positions.get(dependency);

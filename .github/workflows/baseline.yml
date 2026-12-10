@@ -68,3 +68,7 @@ jobs:
         env:
           PYTHONPATH: backend
         run: python -m pytest -v tests/test_workflow_compiler_and_branching.py
+      - name: Gate 5 - visual editor contracts and JavaScript syntax
+        run: |
+          node --check frontend/app.js
+          PYTHONPATH=backend python -m pytest -v tests/test_api_e2e.py -k visual_workflow_studio

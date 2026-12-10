@@ -363,3 +363,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--focus); bor
 .workflow-layout.read-only .workflow-admin-studio { display:none; }
 @media (max-width:1100px) { .workflow-studio-grid { grid-template-columns:minmax(180px,.75fr) minmax(0,2fr); }.workflow-inspector { grid-column:1/-1; } }
 @media (max-width:700px) { .workflow-studio-grid { grid-template-columns:1fr; }.workflow-inspector { grid-column:auto; }.workflow-canvas-viewport { height:460px; }.workflow-canvas-header,.workflow-simulator .card-header { flex-direction:column; }.workflow-section-heading { flex-direction:column; }.workflow-toolbar { width:100%; }.workflow-condition-row { grid-template-columns:1fr 1fr; } }
+
+.workflow-wave-box { fill: var(--surface); fill-opacity: .46; stroke: var(--border); stroke-width: 1; stroke-dasharray: 4 4; rx: 9; }
+.workflow-wave-label { fill: var(--muted); font-size: 9px; font-weight: 800; letter-spacing: .12em; }
+.workflow-version-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
