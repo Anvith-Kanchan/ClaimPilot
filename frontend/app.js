@@ -168,6 +168,7 @@
     workflowSimulation: null,
     workflowDragActive: false,
     workflowVersions: [],
+    workflowJobPolling: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -285,6 +286,8 @@
     state.token = null;
     state.user = null;
     state.selectedClaimId = null;
+    if (state.workflowJobPolling?.timer) window.clearTimeout(state.workflowJobPolling.timer);
+    state.workflowJobPolling = null;
     localStorage.removeItem("cp_token");
     $("authSection").classList.remove("hidden");
     $("appSection").classList.add("hidden");
@@ -307,6 +310,67 @@
     }
   }
 
+  function updateWorkflowRunStatus(message, status) {
+    const element = $("workflowRunStatus");
+    if (!element) return;
+    element.textContent = message;
+    element.className = "workflow-run-status workflow-run-" + (status || "working");
+    element.classList.remove("hidden");
+  }
+
+  function workflowStatusLabel(value) {
+    return String(value || "UNKNOWN").replaceAll("_", " ").toLowerCase();
+  }
+
+  function monitorWorkflowJob(job, claimId) {
+    if (!job || !job.id) return;
+    if (state.workflowJobPolling && state.workflowJobPolling.timer) window.clearTimeout(state.workflowJobPolling.timer);
+    const monitor = { jobId: job.id, claimId: claimId, attempt: 0, timer: null, status: job.status || "QUEUED", claimStatus: "PROCESSING" };
+    state.workflowJobPolling = monitor;
+    updateWorkflowRunStatus("Background workflow queued · job " + monitor.jobId + ". This claim will update as processing progresses.", "queued");
+    async function poll() {
+      if (state.workflowJobPolling !== monitor || !state.token) return;
+      monitor.attempt += 1;
+      try {
+        const results = await Promise.all([
+          api("/api/v1/jobs/" + encodeURIComponent(monitor.jobId)),
+          api("/api/v1/claims/" + encodeURIComponent(claimId) + "/events"),
+        ]);
+        const jobResponse = results[0];
+        const eventResponse = results[1];
+        monitor.status = (jobResponse.job && jobResponse.job.status) || monitor.status;
+        monitor.claimStatus = jobResponse.claim_status;
+        const latestRun = (eventResponse.workflow_runs || [])[0];
+        const runSuffix = latestRun && latestRun.status ? " · run " + workflowStatusLabel(latestRun.status) : "";
+        const message = "Background workflow " + workflowStatusLabel(monitor.status) + " · claim " + workflowStatusLabel(monitor.claimStatus) + runSuffix + " · job " + monitor.jobId;
+        if (state.selectedClaimId === claimId) {
+          const bundle = await api("/api/v1/claims/" + encodeURIComponent(claimId));
+          if (state.workflowJobPolling === monitor && state.selectedClaimId === claimId) {
+            renderClaimDetail(bundle);
+            updateWorkflowRunStatus(message, monitor.status === "COMPLETED" ? "complete" : "working");
+          }
+        }
+        if (["COMPLETED", "DEAD_LETTER", "FAILED", "CANCELLED"].includes(monitor.status)) {
+          state.workflowJobPolling = null;
+          await loadClaims();
+          if (state.selectedClaimId === claimId) await selectClaim(claimId, false);
+          const failed = monitor.status !== "COMPLETED";
+          if (state.selectedClaimId === claimId) updateWorkflowRunStatus(failed ? "Background workflow ended in " + workflowStatusLabel(monitor.status) + ". The claim is available for human review or a permitted retry." : "Workflow completed · claim status " + workflowStatusLabel(monitor.claimStatus) + ".", failed ? "failed" : "complete");
+          showToast(failed ? "Background workflow " + workflowStatusLabel(monitor.status) + "." : "Background workflow completed.", failed);
+          return;
+        }
+      } catch (error) {
+        if (state.selectedClaimId === claimId) updateWorkflowRunStatus("Workflow status temporarily unavailable; polling will retry. " + error.message, "working");
+      }
+      if (monitor.attempt >= 180) {
+        state.workflowJobPolling = null;
+        if (state.selectedClaimId === claimId) updateWorkflowRunStatus("Automatic status refresh paused after 6 minutes. Refresh the claim to see its latest state.", "paused");
+        return;
+      }
+      monitor.timer = window.setTimeout(poll, 2000);
+    }
+    monitor.timer = window.setTimeout(poll, 500);
+  }
   async function loadClaims() {
     try {
       const data = await api("/api/v1/claims");
@@ -328,11 +392,11 @@
         div.className = `list-item ${c.id === state.selectedClaimId ? "active" : ""}`;
         div.innerHTML = `
           <div class="card-header">
-            <strong>${c.claim_number}</strong>
-            <span class="pill pill-${c.status}">${c.status}</span>
+            <strong>${escapeHtml(c.claim_number)}</strong>
+            <span class="pill pill-${escapeHtml(c.status)}">${escapeHtml(c.status)}</span>
           </div>
-          <div class="muted">${c.incident_location} • ${c.incident_date}</div>
-          <div class="muted">Est. Payable: ${c.estimated_settlement ? "₹" + c.estimated_settlement : "Pending"}</div>
+          <div class="muted">${escapeHtml(c.incident_location)} • ${escapeHtml(c.incident_date)}</div>
+          <div class="muted">Est. Payable: ${c.estimated_settlement ? "₹" + escapeHtml(c.estimated_settlement) : "Pending"}</div>
         `;
         div.onclick = () => selectClaim(c.id);
         list.appendChild(div);
@@ -369,6 +433,12 @@
     $("detailMeta").textContent = `${policy?.vehicle_make || ""} ${policy?.vehicle_model || ""} (${policy?.vehicle_reg_no || ""}) • ${claim.incident_location} • ${claim.incident_date}`;
     $("detailStatus").textContent = claim.status;
     $("detailStatus").className = `pill pill-${claim.status}`;
+    const activeMonitor = state.workflowJobPolling;
+    if (activeMonitor && activeMonitor.claimId === claim.id) {
+      updateWorkflowRunStatus("Background workflow " + workflowStatusLabel(activeMonitor.status) + " · job " + activeMonitor.jobId, activeMonitor.status === "QUEUED" ? "queued" : "working");
+    } else {
+      $("workflowRunStatus").classList.add("hidden");
+    }
 
     // Settlement
     const sb = claim.settlement_breakdown || {};
@@ -497,16 +567,16 @@
       state.workflowVersions = data.workflows || [];
       const box = $("workflowsList");
       box.innerHTML = state.workflowVersions.map((w) => {
-        const steps = (w.spec?.steps || []).map((s) => `${s.id}→${s.tool}`).join(" | ");
+        const steps = (w.spec?.steps || []).map((s) => `${escapeHtml(s.id)}→${escapeHtml(s.tool)}`).join(" | ");
         return `
           <div class="subcard">
             <div class="card-header">
-              <strong>${w.name} (v${w.version})</strong>
+              <strong>${escapeHtml(w.name)} (v${escapeHtml(String(w.version))})</strong>
               <span class="pill ${w.is_active ? "pill-APPROVED" : ""}">${w.is_active ? "ACTIVE" : "INACTIVE"}</span>
             </div>
-            <p class="muted">${escapeHtml(w.description_nl)}</p>
-            <div class="muted" style="font-size:0.78rem;">Threshold: ₹${w.spec?.manual_review_threshold_inr} • Steps: ${steps}</div>
-            ${(!w.is_active && state.user?.role === "ADMIN") ? `<button class="btn btn-outline activate-wf" data-id="${w.id}" style="margin-top:8px;">Activate Version</button>` : ""}
+            <p class="muted">${escapeHtml(w.description_nl || "")}</p>
+            <div class="muted" style="font-size:0.78rem;">Threshold: ₹${escapeHtml(String(w.spec?.manual_review_threshold_inr ?? ""))} • Steps: ${steps}</div>
+            ${(!w.is_active && state.user?.role === "ADMIN") ? `<button class="btn btn-outline activate-wf" data-id="${escapeHtml(w.id)}" style="margin-top:8px;">Activate Version</button>` : ""}
           </div>
         `;
       }).join("");
@@ -1111,11 +1181,14 @@
           language: state.lang,
         },
       });
-      showToast(`Claim ${bundle.claim.claim_number} submitted and processed.`);
+      const claimId = bundle.claim.id;
+      const queued = bundle.run_status === "QUEUED" && bundle.job;
+      showToast(queued ? "Claim " + bundle.claim.claim_number + " submitted; workflow queued for background processing." : "Claim " + bundle.claim.claim_number + " submitted and processed.");
       $("incidentDescription").value = "";
       document.querySelector('[data-tab="claimsTab"]').click();
       await loadClaims();
-      await selectClaim(bundle.claim.id);
+      await selectClaim(claimId);
+      if (queued) monitorWorkflowJob(bundle.job, claimId);
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1135,10 +1208,12 @@
     fd.append("file", file);
     try {
       const res = await api(`/api/v1/claims/${state.selectedClaimId}/documents`, { method: "POST", body: fd });
-      showToast(`Uploaded ${res.document.original_filename} and re-ran workflow.`);
+      const queued = res.run_status === "QUEUED" && res.job;
+      showToast(queued ? "Uploaded " + res.document.original_filename + "; workflow queued for background processing." : "Uploaded " + res.document.original_filename + " and re-ran workflow.");
       $("uploadFileInput").value = "";
       renderClaimDetail(res);
-      loadClaims();
+      await loadClaims();
+      if (queued) monitorWorkflowJob(res.job, state.selectedClaimId);
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1196,9 +1271,12 @@
         method: "POST",
         json: { resume_from_failed: true, clear_simulated_failures: true },
       });
-      showToast("Workflow retried and completed.");
+      const claimId = state.selectedClaimId;
+      const queued = bundle.run_status === "QUEUED" && bundle.job;
+      showToast(queued ? "Workflow retry queued for background processing." : "Workflow retry completed.");
       renderClaimDetail(bundle);
-      loadClaims();
+      await loadClaims();
+      if (queued) monitorWorkflowJob(bundle.job, claimId);
     } catch (err) {
       showToast(err.message, true);
     }

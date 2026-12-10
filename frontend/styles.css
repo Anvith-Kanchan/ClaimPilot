@@ -367,3 +367,11 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--focus); bor
 .workflow-wave-box { fill: var(--surface); fill-opacity: .46; stroke: var(--border); stroke-width: 1; stroke-dasharray: 4 4; rx: 9; }
 .workflow-wave-label { fill: var(--muted); font-size: 9px; font-weight: 800; letter-spacing: .12em; }
 .workflow-version-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+
+
+.workflow-run-status { border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:.82rem;line-height:1.45;background:var(--surface-alt);color:var(--muted); }
+.workflow-run-queued { border-left:3px solid var(--primary); }
+.workflow-run-working { border-left:3px solid var(--warn); }
+.workflow-run-complete { border-left:3px solid var(--success); }
+.workflow-run-failed { border-left:3px solid var(--danger); }
+.workflow-run-paused { border-left:3px solid var(--muted); }
