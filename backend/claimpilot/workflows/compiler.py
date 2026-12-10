@@ -228,7 +228,7 @@ def validate_workflow_spec(
         step_map[step.id] = step
 
     indegree = {sid: 0 for sid in step_map}
-    dependents = {sid: [] for sid in step_map}
+    dependents: dict[str, list[str]] = {sid: [] for sid in step_map}
     for step in spec.steps:
         for dependency in step.depends_on:
             if dependency == step.id:
@@ -328,8 +328,8 @@ def _condition_from_policy_phrase(phrase: str) -> tuple[WorkflowCondition, str] 
     if "theft" in lowered or "fire" in lowered:
         if "theft" in lowered and "fire" in lowered:
             return _theft_fire_condition(), "intake"
-        value = "theft" if "theft" in lowered else "fire"
-        return WorkflowCondition(field="intake.incident_type", operator="==", value=value), "intake"
+        incident_type = "theft" if "theft" in lowered else "fire"
+        return WorkflowCondition(field="intake.incident_type", operator="==", value=incident_type), "intake"
     if "glass" in lowered and ("only" in lowered or "windshield" in lowered):
         return WorkflowCondition(
             field="intake.detected_zones", operator="contains", value="windshield"
@@ -347,11 +347,11 @@ def _condition_from_policy_phrase(phrase: str) -> tuple[WorkflowCondition, str] 
         phrase, re.I,
     )
     if amount:
-        value = Decimal(amount.group(1).replace(",", ""))
+        amount_value = Decimal(amount.group(1).replace(",", ""))
         if amount.group(2):
-            value *= Decimal("100000")
+            amount_value *= Decimal("100000")
         return WorkflowCondition(
-            field="assessment.settlement.net_payable_estimate", operator=">", value=str(value)
+            field="assessment.settlement.net_payable_estimate", operator=">", value=str(amount_value)
         ), "assessment"
     return None
 
@@ -399,7 +399,7 @@ def _compose_explicit_if_then_else(spec: WorkflowSpec, prompt: str, retries: int
         branch_ids: list[str] = []
         branch_definitions = [
             ("then", yes_tools, condition, match.group("yes")),
-            ("else", no_tools, WorkflowCondition(not_condition=condition), no_phrase),
+            ("else", no_tools, WorkflowCondition.model_validate({"not": condition}), no_phrase),
         ]
         for branch_name, tool_names, branch_condition, action_text in branch_definitions:
             for tool_index, tool_name in enumerate(tool_names, start=1):
@@ -507,7 +507,7 @@ def compile_natural_language_workflow(
             ),
             WorkflowStepSpec(
                 id="non_siu_branch", name="Non-Theft/Fire Compliance Branch", tool="log_compliance_note",
-                depends_on=["intake"], condition=WorkflowCondition(not_condition=branch_condition),
+                depends_on=["intake"], condition=WorkflowCondition.model_validate({"not": branch_condition}),
                 params={"category": "BRANCH_ELSE", "note": "Non-theft/fire claim branch."},
                 on_failure="CONTINUE",
             ),
@@ -525,7 +525,7 @@ def compile_natural_language_workflow(
             WorkflowCondition(field="doc_extraction.repair_estimate_amount", operator="<", value="15000"),
         ])
         by_id["evidence"].depends_on = ["doc_extraction"]
-        by_id["evidence"].condition = WorkflowCondition(not_condition=glass_condition)
+        by_id["evidence"].condition = WorkflowCondition.model_validate({"not": glass_condition})
         by_id["assessment"].branch_mode = "ANY_DEP_SUCCEEDS"
         spec.steps.append(WorkflowStepSpec(
             id="glass_fast_track", name="Glass Fast-Track Candidate", tool="check_glass_fast_track",

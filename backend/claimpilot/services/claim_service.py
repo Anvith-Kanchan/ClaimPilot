@@ -593,6 +593,8 @@ class ClaimPilotService:
 
         self.metrics.inc("documents.uploaded")
         refreshed_doc = self.repo.get_document(doc["id"])
+        if refreshed_doc is None:
+            raise NotFoundError("Uploaded document could not be loaded after persistence.")
         safe_document = {key: value for key, value in refreshed_doc.items() if key != "storage_key"}
         result = {"document": safe_document, **self._build_claim_bundle(claim_id)}
         if queued_job:

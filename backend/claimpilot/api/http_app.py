@@ -38,7 +38,7 @@ from claimpilot.domain.schemas import (
 )
 from claimpilot.infrastructure.db import Database
 from claimpilot.infrastructure.repository import ClaimPilotRepository
-from claimpilot.infrastructure.queue import RedisStreamWorkflowQueue, SyncInProcessQueue
+from claimpilot.infrastructure.queue import RedisStreamWorkflowQueue, SyncInProcessQueue, WorkflowQueue
 from claimpilot.infrastructure.seed import seed_demo_data
 from claimpilot.infrastructure.storage import LocalObjectStorage
 from claimpilot.infrastructure.telemetry import MetricsRegistry, get_logger, new_trace_id
@@ -60,6 +60,7 @@ class ClaimPilotWSGIApp:
         self.storage = LocalObjectStorage(self.settings.upload_dir)
         self.engine = WorkflowEngine(self.repo, self.settings, self.metrics)
         self.engine.storage = self.storage
+        self.queue: WorkflowQueue
         if self.settings.redis_url:
             self.queue = RedisStreamWorkflowQueue(
                 self.settings.redis_url,

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Any
 
 from claimpilot.domain.enums import CoverageType, PolicyStatus, UserRole
 from claimpilot.infrastructure.repository import ClaimPilotRepository
 from claimpilot.security.auth import hash_password
 from claimpilot.workflows.compiler import default_workflow_spec
 
-DEMO_USERS = [
+DEMO_USERS: list[dict[str, Any]] = [
     {
         "id": "usr_customer_arjun",
         "email": "arjun.mehta@example.in",
@@ -48,7 +49,7 @@ DEMO_USERS = [
     },
 ]
 
-DEMO_POLICIES = [
+DEMO_POLICIES: list[dict[str, Any]] = [
     {
         "id": "pol_comp_zerodep_01",
         "policy_number": "IND-MOT-2026-00101",
