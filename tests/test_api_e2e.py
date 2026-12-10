@@ -306,3 +306,32 @@ def test_bilingual_hindi_chat_and_workflow_compile_api(
     wf = r_wf.get_json()["workflow"]
     assert wf["is_active"] is True
     assert wf["spec"]["manual_review_threshold_inr"] == "80000"
+
+
+from pathlib import Path
+
+
+def test_visual_workflow_studio_static_contract(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    for element_id in (
+        "workflowCanvas", "workflowEdges", "workflowToolPalette", "workflowInspector",
+        "workflowValidationBanner", "workflowSimulationTrace", "workflowGenerateBtn",
+    ):
+        assert f'id="{element_id}"' in html
+    for asset in ("/app.js", "/styles.css"):
+        assert client.get(asset).status_code == 200
+
+
+def test_visual_workflow_studio_api_round_trip_preserves_ui_positions(client, admin_headers):
+    from claimpilot.workflows.compiler import default_workflow_spec
+
+    spec = default_workflow_spec().model_dump(mode="json", by_alias=True)
+    spec["steps"][0]["ui_position"] = {"x": 120.5, "y": 90.25}
+    response = client.post("/api/v1/workflows/save", headers=admin_headers, json={
+        "name": "visual_round_trip", "spec": spec, "activate": False,
+    })
+    assert response.status_code == 201, response.get_data(as_text=True)
+    stored = response.get_json()["workflow"]["spec"]
+    assert stored["steps"][0]["ui_position"] == {"x": 120.5, "y": 90.25}

@@ -236,36 +236,107 @@
       <!-- Admin No-Code Workflow Builder Tab -->
       <div id="workflowsTab" class="tab-panel hidden">
         <p id="workflowReadOnlyNotice" class="role-note hidden" role="note"></p>
-        <div class="split-layout workflow-layout" id="workflowLayout">
-          <div class="card" id="workflowBuilderPanel">
-            <h2>Compile Natural-Language Workflow</h2>
-            <p class="muted">Describe your claim DAG policy in plain English. ClaimPilot compiles, validates acyclicity, and versions it.</p>
-            <form id="compileWorkflowForm" class="stack">
-              <label>
-                <span>Workflow Name</span>
-                <input type="text" id="wfName" required value="monsoon_high_value_motor" />
-              </label>
-              <label>
-                <span>Natural-Language Workflow Policy</span>
-                <textarea id="wfDescription" rows="5" required>Run bilingual intake, then run policy verification, document extraction, and evidence analysis in parallel with 3 retries. Route claims above INR 75,000 to manual review, run independent maker-checker verification, and notify customer.</textarea>
-              </label>
-              <label class="checkbox-row">
-                <input type="checkbox" id="wfActivate" checked />
-                <span>Activate immediately</span>
-              </label>
-              <button type="submit" class="btn btn-primary">Compile &amp; Save Workflow</button>
-            </form>
-          </div>
-          <div class="card">
-            <div class="card-header">
-              <h2>Versioned Workflows</h2>
-              <button id="refreshWorkflowsBtn" class="btn btn-ghost">Refresh</button>
+        <div class="workflow-admin-studio" id="workflowBuilderPanel">
+          <section class="card workflow-prompt-panel">
+            <div class="workflow-section-heading">
+              <div><p class="eyebrow">POLICY AUTHORING</p><h2>Generate a governed workflow</h2>
+                <p class="muted">Describe the policy, inspect its graph, validate the safety gates, and save a version.</p></div>
+              <span class="workflow-step-count" id="workflowStepCount">0 / 25 steps</span>
             </div>
-            <div id="workflowsList" class="stack"></div>
-          </div>
+            <form id="compileWorkflowForm" class="stack">
+              <label><span>Workflow name</span><input type="text" id="wfName" required value="monsoon_high_value_motor" /></label>
+              <label><span>Natural-language policy</span>
+                <textarea id="wfDescription" rows="4" required>Run intake and parallel policy, document and evidence checks. If theft or fire, flag for SIU. If estimated settlement exceeds INR 75,000, assign a senior surveyor. Always run checker before notifying the customer.</textarea>
+              </label>
+              <div class="workflow-toolbar">
+                <button type="button" class="btn btn-primary" id="workflowGenerateBtn">Generate from prompt</button>
+                <label class="checkbox-row workflow-activate"><input type="checkbox" id="wfActivate" /><span>Activate on save</span></label>
+                <button type="submit" class="btn btn-ghost">Compile &amp; save directly</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="workflow-studio-grid">
+            <aside class="card workflow-palette">
+              <div class="card-header"><div><p class="eyebrow">COMPOSABLE TOOLS</p><h3>Tool palette</h3></div>
+                <button id="workflowRefreshToolsBtn" class="btn btn-ghost btn-small" type="button">Refresh</button></div>
+              <p class="muted small">Add registered tools to the workflow graph.</p>
+              <div id="workflowToolPalette" class="workflow-tool-list" aria-label="Available workflow tools"></div>
+              <div class="workflow-safety-note"><strong>Governance gates</strong>
+                <p>Settlement uses deterministic rules. Checker verification is mandatory. Approval and rejection remain human-only actions.</p>
+              </div>
+            </aside>
+
+            <section class="card workflow-canvas-panel">
+              <div class="card-header workflow-canvas-header"><div><p class="eyebrow">DAG DESIGNER</p><h3>Workflow graph</h3>
+                <p class="muted small">Select a node to configure it. Drag nodes to arrange the canvas.</p></div>
+                <div class="workflow-toolbar">
+                  <button id="workflowAutoLayoutBtn" class="btn btn-ghost btn-small" type="button">Auto layout</button>
+                  <button id="workflowValidateBtn" class="btn btn-outline btn-small" type="button">Validate graph</button>
+                </div>
+              </div>
+              <div id="workflowValidationBanner" class="workflow-validation" role="status" aria-live="polite">Generate a workflow to begin.</div>
+              <div id="workflowCanvasViewport" class="workflow-canvas-viewport">
+                <div id="workflowCanvas" class="workflow-canvas">
+                  <svg id="workflowEdges" class="workflow-edges" aria-hidden="true"></svg>
+                  <div id="workflowNodes" class="workflow-nodes"></div>
+                </div>
+              </div>
+              <div class="workflow-legend">
+                <span><i class="legend-dot legend-ready"></i> Node</span><span><i class="legend-dot legend-selected"></i> Selected</span>
+                <span><i class="legend-dot legend-error"></i> Validation issue</span><span class="muted small">Edges show dependencies.</span>
+              </div>
+            </section>
+
+            <aside class="card workflow-inspector">
+              <div class="card-header"><div><p class="eyebrow">NODE CONFIGURATION</p><h3>Inspector</h3></div>
+                <button id="workflowDeleteNodeBtn" class="btn btn-ghost btn-small" type="button" disabled>Delete</button></div>
+              <div id="workflowInspectorEmpty" class="workflow-inspector-empty">Select a node to inspect and edit it.</div>
+              <div id="workflowInspector" class="workflow-inspector-fields hidden">
+                <label><span>Step ID</span><input id="wfNodeId" type="text" readonly /></label>
+                <label><span>Display name</span><input id="wfNodeName" type="text" /></label>
+                <label><span>Tool</span><select id="wfNodeTool"></select></label>
+                <label><span>Branch join semantics</span><select id="wfNodeBranchMode">
+                  <option value="ALL_DEPS_SUCCEED">All dependencies must succeed</option>
+                  <option value="ANY_DEP_SUCCEEDS">Any dependency succeeds (merge)</option>
+                </select></label>
+                <label><span>Retry attempts (1–5)</span><input id="wfNodeRetries" type="number" min="1" max="5" /></label>
+                <label><span>On failure</span><select id="wfNodeFailure">
+                  <option value="FAIL_WORKFLOW">Fail workflow</option><option value="ROUTE_MANUAL_REVIEW">Route to manual review</option><option value="CONTINUE">Continue with warning</option>
+                </select></label>
+                <fieldset class="workflow-dependencies"><legend>Dependencies</legend><div id="wfNodeDependencies" class="workflow-checkbox-list"></div></fieldset>
+                <fieldset class="workflow-condition-builder"><legend>Compound execution condition</legend>
+                  <label><span>Logical operator</span><select id="wfConditionMode">
+                    <option value="all">ALL rules</option><option value="any">ANY rule</option><option value="not">NOT this rule</option>
+                  </select></label>
+                  <div id="wfConditionRows" class="workflow-condition-rows"></div>
+                  <div class="workflow-toolbar"><button id="workflowAddConditionBtn" type="button" class="btn btn-ghost btn-small">Add rule</button>
+                    <button id="workflowClearConditionBtn" type="button" class="btn btn-ghost btn-small">Clear condition</button></div>
+                </fieldset>
+                <label><span>Tool parameters (JSON)</span><textarea id="wfNodeParams" rows="5" spellcheck="false"></textarea></label>
+                <div class="workflow-position-readout" id="wfNodePosition"></div>
+              </div>
+            </aside>
+          </section>
+
+          <section class="card workflow-simulator">
+            <div class="card-header"><div><p class="eyebrow">ZERO-SIDE-EFFECT PREVIEW</p><h3>Scenario simulator</h3>
+              <p class="muted small">Preview branches without executing tools or changing claim data.</p></div>
+              <div class="workflow-toolbar"><select id="workflowScenario" aria-label="Simulation scenario">
+                <option value="collision">Standard ₹25k collision</option><option value="engine">High-value ₹1.2L engine</option>
+                <option value="theft">Theft / FIR / SIU</option><option value="expired">Expired policy</option>
+              </select><button id="workflowSimulateBtn" class="btn btn-outline" type="button">Simulate scenario</button></div>
+            </div>
+            <div id="workflowSimulationSummary" class="workflow-simulation-summary" aria-live="polite">Simulation has not been run.</div>
+            <div id="workflowSimulationTrace" class="workflow-simulation-trace"></div>
+          </section>
         </div>
-      </div>
-    </section>
+        <section class="card workflow-versions-card">
+          <div class="card-header"><div><p class="eyebrow">VERSION HISTORY</p><h3>Saved workflows</h3></div>
+            <button id="refreshWorkflowsBtn" class="btn btn-ghost" type="button">Refresh</button></div>
+          <div id="workflowsList" class="workflow-version-list"></div>
+        </section>
+      </div>    </section>
   </main>
 
   <dialog id="documentViewer" class="document-viewer" aria-labelledby="documentViewerTitle">
