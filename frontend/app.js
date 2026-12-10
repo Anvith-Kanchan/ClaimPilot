@@ -167,6 +167,7 @@
     workflowInvalidStepIds: [],
     workflowSimulation: null,
     workflowDragActive: false,
+    workflowVersions: [],
   };
 
   const $ = (id) => document.getElementById(id);
@@ -493,8 +494,9 @@
   async function loadWorkflows() {
     try {
       const data = await api("/api/v1/workflows");
+      state.workflowVersions = data.workflows || [];
       const box = $("workflowsList");
-      box.innerHTML = (data.workflows || []).map((w) => {
+      box.innerHTML = state.workflowVersions.map((w) => {
         const steps = (w.spec?.steps || []).map((s) => `${s.id}→${s.tool}`).join(" | ");
         return `
           <div class="subcard">
@@ -508,6 +510,20 @@
           </div>
         `;
       }).join("");
+      if (state.user?.role === "ADMIN") {
+        state.workflowVersions.forEach((workflow, index) => {
+          const card = box.children[index];
+          if (!card) return;
+          const openButton = document.createElement("button");
+          openButton.type = "button";
+          openButton.className = "btn btn-outline open-wf-editor";
+          openButton.textContent = "Open in editor";
+          openButton.dataset.id = workflow.id;
+          openButton.style.marginTop = "8px";
+          openButton.onclick = () => openSavedWorkflowInEditor(workflow.id);
+          card.appendChild(openButton);
+        });
+      }
       box.querySelectorAll(".activate-wf").forEach((btn) => {
         btn.onclick = async () => {
           try {
@@ -607,6 +623,42 @@
     banner.className = "workflow-validation workflow-validation-" + (kind || "neutral");
   }
 
+  function openSavedWorkflowInEditor(workflowId) {
+    const workflow = state.workflowVersions.find((item) => item.id === workflowId);
+    if (!workflow) return;
+    state.workflowSpec = workflowSpecFromServer(workflow.spec);
+    state.workflowSelectedStepId = state.workflowSpec.steps[0]?.id || null;
+    state.workflowInvalidStepIds = [];
+    state.workflowSimulation = null;
+    $("wfName").value = workflow.name;
+    $("wfDescription").value = workflow.description_nl || "";
+    $("wfActivate").checked = Boolean(workflow.is_active);
+    $("workflowSimulationSummary").textContent = "Saved version loaded. Validate or simulate, then save edits as a new version.";
+    showTab("workflowsTab");
+    renderWorkflowStudio();
+    validateWorkflowStudio();
+  }
+
+  function syncWorkflowJsonEditor() {
+    const editor = $("workflowJsonEditor");
+    if (editor && state.workflowSpec) editor.value = JSON.stringify(state.workflowSpec, null, 2);
+  }
+
+  async function applyWorkflowJsonEditor() {
+    try {
+      const parsed = JSON.parse($("workflowJsonEditor").value);
+      if (!parsed || !Array.isArray(parsed.steps)) throw new Error("JSON must contain a steps array.");
+      state.workflowSpec = workflowSpecFromServer(parsed);
+      state.workflowSelectedStepId = state.workflowSpec.steps[0]?.id || null;
+      state.workflowInvalidStepIds = [];
+      state.workflowSimulation = null;
+      renderWorkflowStudio();
+      await validateWorkflowStudio();
+    } catch (error) {
+      setWorkflowBanner("Invalid workflow JSON: " + error.message, "error");
+    }
+  }
+
   function renderWorkflowCanvas() {
     const spec = state.workflowSpec;
     if (!spec) return;
@@ -673,6 +725,7 @@
       node.addEventListener("pointerdown", (event) => startWorkflowNodeDrag(event, node));
     });
     $("workflowStepCount").textContent = spec.steps.length + " / 25 steps";
+    syncWorkflowJsonEditor();
   }
 
   function startWorkflowNodeDrag(event, node) {
@@ -859,6 +912,7 @@
     });
     state.workflowSelectedStepId = id;
     renderWorkflowStudio();
+    validateWorkflowStudio();
   }
 
   async function loadWorkflowToolCatalog() {
@@ -1137,6 +1191,9 @@
   };
 
   $("workflowGenerateBtn").onclick = generateWorkflowStudio;
+  $("workflowSaveBtn").onclick = saveWorkflowStudio;
+  $("workflowApplyJsonBtn").onclick = applyWorkflowJsonEditor;
+
   $("workflowRefreshToolsBtn").onclick = loadWorkflowToolCatalog;
   $("workflowValidateBtn").onclick = validateWorkflowStudio;
   $("workflowAutoLayoutBtn").onclick = () => {
