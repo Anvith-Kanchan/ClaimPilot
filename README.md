@@ -67,4 +67,37 @@ OCR/Vision only extract evidence candidates. **Every rupee calculation remains i
 These demo credentials and rules are not suitable for production. Disable demo seeding and replace local-only secrets before deployment.
 
 ## Scope and safeguards
-The document extraction and vehicle repair figures remain demonstration-grade. No live insurer, garage, surveyor or payment integrations are configured. Financial settlement uses deterministic Decimal rules only; no AI agent may approve/reject a claim or initiate payment. OCR/vision providers, general-purpose workflow branching and the visual DAG studio remain later phases. The Redis worker is an initial distributed-execution implementation and still needs operational load testing and a security review.
+The document extraction and repair-estimate values remain evidence candidates and require human review; no live insurer, garage, surveyor or payment integration is configured. Financial settlement uses deterministic Decimal rules only. No agent, tool, workflow or worker can approve/reject a claim or initiate payment. The Redis worker and visual workflow editor are implemented, but still require insurer-specific integration, load testing, operational alerting and independent security review.
+
+
+## Environment configuration
+
+Copy `.env.example` for local use. SQLite and synchronous execution are the defaults; PostgreSQL/Redis are opt-in locally and enabled by the Compose stack. Important settings:
+
+| Variable | Local default | Purpose |
+|---|---|---|
+| `CLAIMPILOT_DB_URL` | `sqlite:///./data/claimpilot.db` | SQLite or PostgreSQL connection |
+| `CLAIMPILOT_REDIS_URL` | empty | Redis Streams connection |
+| `CLAIMPILOT_EXECUTION_MODE` | `sync` | `sync` or `async` |
+| `CLAIMPILOT_JWT_SECRET` | development placeholder | Replace with a unique secret |
+| `CLAIMPILOT_DB_POOL_MIN_SIZE` / `MAX_SIZE` | `1` / `10` | PostgreSQL pool bounds |
+| `CLAIMPILOT_WORKER_LEASE_SECONDS` / `HEARTBEAT_SECONDS` | `90` / `20` | Worker lease and renewal |
+| `CLAIMPILOT_OCR_PROVIDER` | `heuristic` | `heuristic`, `local` or `cloud` |
+| `CLAIMPILOT_VISION_PROVIDER` | `local` | `local` or `cloud` |
+| `CLAIMPILOT_OCR_API_URL` / `VISION_API_URL` | empty | Optional external evidence endpoint URLs |
+| `CLAIMPILOT_AI_API_KEY` | empty | API key for configured OCR/Vision/workflow synthesis services |
+| `CLAIMPILOT_WORKFLOW_LLM_API_URL` | empty | Optional JSON WorkflowSpec synthesis endpoint |
+
+The workflow synthesizer expects an endpoint that accepts the request body/schema supplied by ClaimPilot and returns a `WorkflowSpec` JSON object. If unavailable or invalid, the deterministic offline compiler is used. Cloud OCR/Vision endpoints must return the documented Pydantic response shape. Use a secret manager for production credentials; never commit real secrets or rely on the example credentials.
+
+## CI/CD verification
+
+The `.github/workflows/ci.yml` pipeline has parallel jobs for:
+- Python 3.11/3.12 Ruff and mypy checks.
+- Unit/API coverage gate.
+- Authentication, RBAC, prompt-injection, upload and workflow safety tests; Bandit and pip-audit.
+- PostgreSQL 16 migration/repository integration.
+- Redis 7 worker, lease recovery and dead-letter integration.
+- Docker Compose validation, image build and API health smoke test.
+
+Run the local fast suite with `PYTHONPATH=backend pytest -v -m "not postgres and not redis"`. Install `.[dev]` for Ruff, mypy, Bandit, pip-audit and coverage tools. Use `.[ocr]` plus system Tesseract/Poppler for local OCR on scanned documents.
