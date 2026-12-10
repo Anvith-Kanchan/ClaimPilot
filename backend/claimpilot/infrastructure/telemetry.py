@@ -71,6 +71,10 @@ class MetricsRegistry:
             self._latency_sum_ms[name] += float(duration_ms)
             self._latency_count[name] += 1
 
+    def set_gauge(self, name: str, value: float) -> None:
+        with self._lock:
+            self._gauges[name] = float(value)
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             latencies = {}
@@ -82,6 +86,7 @@ class MetricsRegistry:
             return {
                 "uptime_sec": round(time.time() - self._started_at, 1),
                 "counters": dict(self._counters),
+                "gauges": dict(self._gauges),
                 "latencies": latencies,
             }
 
@@ -96,6 +101,10 @@ class MetricsRegistry:
             metric = f"claimpilot_{k.replace('.', '_').replace('-', '_')}"
             lines.append(f"# TYPE {metric} counter")
             lines.append(f"{metric} {v}")
+        for k, value in sorted(snap["gauges"].items()):
+            metric = f"claimpilot_{k.replace('.', '_').replace('-', '_')}"
+            lines.append(f"# TYPE {metric} gauge")
+            lines.append(f"{metric} {value}")
         for k, stats in sorted(snap["latencies"].items()):
             metric = f"claimpilot_{k.replace('.', '_').replace('-', '_')}_avg_ms"
             lines.append(f"# TYPE {metric} gauge")
