@@ -153,7 +153,7 @@ class HeuristicFallbackOCRProvider:
         fields = parse_document_fields(doc_type, document_text)
         if doc_type == "REPAIR_ESTIMATE" and "quoted_total_inr" not in fields:
             filename_hint = re.search(
-                r"(?:INR|RS\\.?|₹)[ _-]*([0-9][0-9,]*(?:\\.\\d{1,2})?)",
+                r"(?:INR|RS\.?|₹)[ _-]*([0-9][0-9,]*(?:\.\d{1,2})?)",
                 filename,
                 re.I,
             )
