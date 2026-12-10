@@ -59,6 +59,7 @@ class MetricsRegistry:
         self._counters: dict[str, int] = defaultdict(int)
         self._latency_sum_ms: dict[str, float] = defaultdict(float)
         self._latency_count: dict[str, int] = defaultdict(int)
+        self._gauges: dict[str, float] = {}
         self._started_at = time.time()
 
     def inc(self, name: str, amount: int = 1) -> None:

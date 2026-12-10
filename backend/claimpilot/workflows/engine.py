@@ -185,36 +185,50 @@ class WorkflowEngine:
         trace_id: str,
         simulate_failures: dict[str, int] | None = None,
         resume_from_run_id: str | None = None,
+        run_id: str | None = None,
     ) -> dict[str, Any]:
         spec = WorkflowSpec.model_validate(workflow_row["spec"])
         waves = validate_workflow_spec(spec)
 
         initial_state: dict[str, Any] = {}
         completed_steps: set[str] = set()
-        if resume_from_run_id:
-            prev_run = self.repo.get_workflow_run(resume_from_run_id)
-            if prev_run:
-                initial_state = copy.deepcopy(prev_run.get("context") or {})
-                for sr in self.repo.list_step_runs(resume_from_run_id):
-                    if sr["status"] == StepStatus.COMPLETED.value or (
-                        sr["status"] == StepStatus.SKIPPED.value
-                        and (sr.get("output") or {}).get("resumed_from_previous_run")
-                    ):
-                        completed_steps.add(sr["step_id"])
+        if run_id:
+            run = self.repo.get_workflow_run(run_id)
+            if not run:
+                raise ValueError(f"Workflow run {run_id} does not exist.")
+            initial_state = copy.deepcopy(run.get("context") or {})
+            for sr in self.repo.list_step_runs(run_id):
+                if sr["status"] == StepStatus.COMPLETED.value or (
+                    sr["status"] == StepStatus.SKIPPED.value
+                    and (sr.get("output") or {}).get("resumed_from_previous_run")
+                ):
+                    completed_steps.add(sr["step_id"])
+            self.repo.update_workflow_run(run_id, status=WorkflowRunStatus.RUNNING.value)
+        else:
+            if resume_from_run_id:
+                prev_run = self.repo.get_workflow_run(resume_from_run_id)
+                if prev_run:
+                    initial_state = copy.deepcopy(prev_run.get("context") or {})
+                    for sr in self.repo.list_step_runs(resume_from_run_id):
+                        if sr["status"] == StepStatus.COMPLETED.value or (
+                            sr["status"] == StepStatus.SKIPPED.value
+                            and (sr.get("output") or {}).get("resumed_from_previous_run")
+                        ):
+                            completed_steps.add(sr["step_id"])
 
-        run = self.repo.create_workflow_run(
-            claim_id=claim["id"],
-            workflow_id=workflow_row["id"],
-            workflow_version=workflow_row["version"],
-            trace_id=trace_id,
-            context=initial_state,
-        )
-        run_id = run["id"]
+            run = self.repo.create_workflow_run(
+                claim_id=claim["id"],
+                workflow_id=workflow_row["id"],
+                workflow_version=workflow_row["version"],
+                trace_id=trace_id,
+                context=initial_state,
+            )
+            run_id = run["id"]
         state = copy.deepcopy(initial_state)
         sim_map = dict(simulate_failures or {})
         sim_lock = threading.Lock()
 
-        for wave in waves:
+        for wave_index, wave in enumerate(waves):
             pending_steps: list[WorkflowStepSpec] = []
             for step in wave:
                 if step.id in completed_steps:
@@ -300,6 +314,19 @@ class WorkflowEngine:
                         )
 
             self.repo.update_workflow_run(run_id, context=state)
+            self.repo.append_audit(
+                claim_id=claim["id"],
+                actor_id=None,
+                actor_role="SYSTEM",
+                event_type="WORKFLOW_WAVE_CHECKPOINTED",
+                payload={
+                    "run_id": run_id,
+                    "wave_index": wave_index,
+                    "completed_step_ids": [s.id for s, _, output, err in wave_results if err is None and output is not None],
+                    "trace_id": trace_id,
+                },
+                trace_id=trace_id,
+            )
 
             if fatal_error:
                 self.metrics.inc("workflow_run.failed")
