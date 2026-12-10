@@ -242,7 +242,7 @@ def _extract_threshold_inr(text: str, default: Decimal) -> Decimal:
         amount = Decimal(match.group(1).replace(",", ""))
         if match.group(2):
             amount *= Decimal("100000")
-        return amount.quantize(Decimal("0.01"))
+        return amount
     lakh = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:lakh|lakhs|lac|lacs)\b", text, re.I)
     if lakh:
         return (Decimal(lakh.group(1)) * Decimal("100000")).quantize(Decimal("0.01"))
