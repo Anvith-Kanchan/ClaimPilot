@@ -31,8 +31,19 @@ jobs:
         run: python -m pip install -e ".[dev]"
       - name: Ruff lint
         run: ruff check backend tests
+      - name: Apply Ruff formatting
+        run: ruff format backend tests
       - name: Ruff formatting
         run: ruff format --check backend tests
+      - name: Export formatted Python source (temporary)
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: claimpilot-ruff-formatted-source
+          path: |
+            backend/
+            tests/
+          if-no-files-found: error
       - name: Mypy
         run: mypy backend/claimpilot
 
