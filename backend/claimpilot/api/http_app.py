@@ -32,6 +32,9 @@ from claimpilot.domain.schemas import (
     LoginRequest,
     RegisterRequest,
     RetryWorkflowRequest,
+    GenerateWorkflowRequest,
+    SaveWorkflowRequest,
+    WorkflowSimulationRequest,
 )
 from claimpilot.infrastructure.db import Database
 from claimpilot.infrastructure.repository import ClaimPilotRepository
@@ -104,6 +107,11 @@ class ClaimPilotWSGIApp:
                 Rule("/api/v1/claims/<claim_id>/assign", endpoint="claim_assign", methods=["POST"]),
                 Rule("/api/v1/claims/<claim_id>/decision", endpoint="claim_decision", methods=["POST"]),
                 Rule("/api/v1/workflows", endpoint="workflows_list", methods=["GET"]),
+                Rule("/api/v1/workflows/tools", endpoint="workflows_tools", methods=["GET"]),
+                Rule("/api/v1/workflows/generate", endpoint="workflows_generate", methods=["POST"]),
+                Rule("/api/v1/workflows/validate", endpoint="workflows_validate", methods=["POST"]),
+                Rule("/api/v1/workflows/save", endpoint="workflows_save", methods=["POST"]),
+                Rule("/api/v1/workflows/simulate", endpoint="workflows_simulate", methods=["POST"]),
                 Rule("/api/v1/workflows/compile", endpoint="workflows_compile", methods=["POST"]),
                 Rule("/api/v1/workflows/activate", endpoint="workflows_activate", methods=["POST"]),
                 Rule("/", endpoint="spa_index", methods=["GET"]),
@@ -334,6 +342,35 @@ class ClaimPilotWSGIApp:
         if endpoint == "workflows_list":
             require_roles(auth, (UserRole.HANDLER, UserRole.ADMIN))
             return self._json_response({"workflows": self.service.list_workflows(auth)}, status=200, trace_id=trace_id)
+
+        if endpoint == "workflows_tools":
+            require_roles(auth, (UserRole.ADMIN,))
+            return self._json_response(self.service.list_workflow_tools(auth), status=200, trace_id=trace_id)
+
+        if endpoint == "workflows_generate":
+            require_roles(auth, (UserRole.ADMIN,))
+            req = self._validate_model(GenerateWorkflowRequest, self._parse_json(request))
+            return self._json_response(self.service.generate_workflow(auth, req), status=200, trace_id=trace_id)
+
+        if endpoint == "workflows_validate":
+            require_roles(auth, (UserRole.ADMIN,))
+            body = self._parse_json(request)
+            spec = body.get("spec", body)
+            if not isinstance(spec, dict):
+                raise ValidationError("Workflow validation requires a spec JSON object.")
+            return self._json_response(self.service.validate_workflow(auth, spec), status=200, trace_id=trace_id)
+
+        if endpoint == "workflows_save":
+            require_roles(auth, (UserRole.ADMIN,))
+            req = self._validate_model(SaveWorkflowRequest, self._parse_json(request))
+            return self._json_response(
+                self.service.save_workflow(auth, req, trace_id=trace_id), status=201, trace_id=trace_id
+            )
+
+        if endpoint == "workflows_simulate":
+            require_roles(auth, (UserRole.ADMIN,))
+            req = self._validate_model(WorkflowSimulationRequest, self._parse_json(request))
+            return self._json_response(self.service.simulate_workflow(auth, req), status=200, trace_id=trace_id)
 
         if endpoint == "workflows_compile":
             require_roles(auth, (UserRole.ADMIN,))

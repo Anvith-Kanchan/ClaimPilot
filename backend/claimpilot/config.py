@@ -84,6 +84,7 @@ class Settings:
             str(Path(__file__).resolve().parents[2] / "frontend"),
         )
     )
+    workflow_llm_api_url: str | None = field(default_factory=lambda: os.getenv("CLAIMPILOT_WORKFLOW_LLM_API_URL"))
     ocr_provider: str = field(default_factory=lambda: _env("CLAIMPILOT_OCR_PROVIDER", default="heuristic").lower())
     vision_provider: str = field(default_factory=lambda: _env("CLAIMPILOT_VISION_PROVIDER", default="local").lower())
     ocr_api_url: str | None = field(default_factory=lambda: os.getenv("CLAIMPILOT_OCR_API_URL"))

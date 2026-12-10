@@ -36,6 +36,10 @@ from claimpilot.domain.schemas import (
     LoginRequest,
     RegisterRequest,
     RetryWorkflowRequest,
+    GenerateWorkflowRequest,
+    SaveWorkflowRequest,
+    WorkflowSimulationRequest,
+    WorkflowSpec,
 )
 from claimpilot.infrastructure.repository import ClaimPilotRepository
 from claimpilot.infrastructure.storage import LocalObjectStorage
@@ -48,7 +52,12 @@ from claimpilot.security.auth import (
     verify_password,
 )
 from claimpilot.security.sanitizer import inspect_and_sanitize_text, validate_uploaded_file
-from claimpilot.workflows.compiler import compile_natural_language_workflow
+from claimpilot.workflows.compiler import (
+    compile_natural_language_workflow,
+    enforce_workflow_safety_invariants,
+    validate_workflow_spec,
+    workflow_tool_catalog,
+)
 from claimpilot.workflows.engine import WorkflowEngine
 
 
@@ -795,11 +804,13 @@ class ClaimPilotService:
         spec = compile_natural_language_workflow(
             req.description_nl,
             default_threshold=self.settings.manual_review_threshold_inr,
+            settings=self.settings,
         )
+        validate_workflow_spec(spec, enforce_safety=True)
         wf = self.repo.create_workflow(
             name=req.name,
             description_nl=req.description_nl,
-            spec=spec.model_dump(mode="json"),
+            spec=spec.model_dump(mode="json", by_alias=True),
             created_by=auth.user_id,
             activate=req.activate,
         )
@@ -812,6 +823,89 @@ class ClaimPilotService:
             trace_id=trace_id,
         )
         return {"workflow": wf}
+
+    def list_workflow_tools(self, auth: AuthContext) -> dict[str, Any]:
+        require_roles(auth, (UserRole.ADMIN,))
+        from claimpilot.workflows.compiler import KNOWN_CONDITION_FIELDS
+        return {
+            "tools": workflow_tool_catalog(),
+            "condition_fields": sorted(KNOWN_CONDITION_FIELDS),
+            "branch_modes": ["ALL_DEPS_SUCCEED", "ANY_DEP_SUCCEEDS"],
+            "on_failure": ["FAIL_WORKFLOW", "ROUTE_MANUAL_REVIEW", "CONTINUE"],
+        }
+
+    def generate_workflow(self, auth: AuthContext, req: GenerateWorkflowRequest) -> dict[str, Any]:
+        require_roles(auth, (UserRole.ADMIN,))
+        spec = compile_natural_language_workflow(
+            req.description_nl,
+            default_threshold=self.settings.manual_review_threshold_inr,
+            settings=self.settings,
+        )
+        waves = validate_workflow_spec(spec, enforce_safety=True)
+        return {
+            "spec": spec.model_dump(mode="json", by_alias=True),
+            "waves": [[step.id for step in wave] for wave in waves],
+            "invariants": enforce_workflow_safety_invariants(spec),
+            "diagnostics": [],
+        }
+
+    def validate_workflow(self, auth: AuthContext, spec_data: dict[str, Any]) -> dict[str, Any]:
+        require_roles(auth, (UserRole.ADMIN,))
+        try:
+            spec = WorkflowSpec.model_validate(spec_data)
+            waves = validate_workflow_spec(spec, enforce_safety=True)
+            return {
+                "valid": True,
+                "waves": [[step.id for step in wave] for wave in waves],
+                "invariants": enforce_workflow_safety_invariants(spec),
+                "diagnostics": [],
+                "offending_step_ids": [],
+            }
+        except Exception as exc:
+            details = getattr(exc, "details", {}) or {}
+            step_id = details.get("step_id")
+            return {
+                "valid": False,
+                "waves": [],
+                "invariants": [],
+                "diagnostics": [{
+                    "code": getattr(exc, "error_code", "WORKFLOW_SCHEMA_OR_POLICY_ERROR"),
+                    "message": str(getattr(exc, "message", str(exc))),
+                    "step_id": step_id,
+                    "details": details,
+                }],
+                "offending_step_ids": [step_id] if step_id else [],
+            }
+
+    def save_workflow(self, auth: AuthContext, req: SaveWorkflowRequest, *, trace_id: str) -> dict[str, Any]:
+        require_roles(auth, (UserRole.ADMIN,))
+        spec = WorkflowSpec.model_validate(req.spec)
+        waves = validate_workflow_spec(spec, enforce_safety=True)
+        with self.repo.db.transaction():
+            workflow = self.repo.create_workflow(
+                name=req.name,
+                description_nl=req.description_nl,
+                spec=spec.model_dump(mode="json", by_alias=True),
+                created_by=auth.user_id,
+                activate=req.activate,
+            )
+            self.repo.append_audit(
+                claim_id=None, actor_id=auth.user_id, actor_role=auth.role.value,
+                event_type="WORKFLOW_GRAPH_VERSION_SAVED",
+                payload={
+                    "workflow_id": workflow["id"], "name": workflow["name"],
+                    "version": workflow["version"], "active": workflow["is_active"],
+                    "step_ids": [step.id for step in spec.steps],
+                    "execution_waves": [[step.id for step in wave] for wave in waves],
+                },
+                trace_id=trace_id,
+            )
+        return {"workflow": workflow, "waves": [[step.id for step in wave] for wave in waves]}
+
+    def simulate_workflow(self, auth: AuthContext, req: WorkflowSimulationRequest) -> dict[str, Any]:
+        require_roles(auth, (UserRole.ADMIN,))
+        spec = WorkflowSpec.model_validate(req.spec)
+        return self.engine.simulate_spec(spec, req.sample_context)
 
     def activate_workflow(
         self,
