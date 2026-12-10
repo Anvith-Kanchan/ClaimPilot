@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from claimpilot.domain.exceptions import WorkflowValidationError
 from claimpilot.domain.schemas import WorkflowCondition, WorkflowStepSpec
 from claimpilot.workflows.compiler import compile_natural_language_workflow, default_workflow_spec, validate_workflow_spec

@@ -408,6 +408,10 @@ def compile_natural_language_workflow(
         ))
         by_id["notify"].depends_on = ["compliance_note"]
 
+    # Apply the requested retry policy to every generated step, including tools
+    # inserted from conditional NL clauses after the default DAG was created.
+    for step in spec.steps:
+        step.retry_policy = RetryPolicy(max_attempts=retries, backoff_multiplier=2.0)
     validate_workflow_spec(spec, enforce_safety=True)
     return spec
 
