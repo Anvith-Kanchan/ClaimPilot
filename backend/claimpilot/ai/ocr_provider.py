@@ -99,9 +99,9 @@ def parse_document_fields(doc_type: str, text: str) -> dict[str, Any]:
         expiry = re.search(r"(?:valid\s*(?:till|through|until)|expiry|expires?\s*on)\s*[:#-]?\s*" + DATE_RE, text, re.I)
         if expiry and (parsed := _date_iso(expiry.group(1))):
             fields["valid_until"] = parsed
-        category = re.search(r"(?:vehicle\s*class|class)\s*[:#-]\s*([A-Z0-9, /-]{2,30})", text, re.I)
-        if category:
-            fields["vehicle_class"] = category.group(1).strip().upper()
+        vehicle_class_match = re.search(r"(?:vehicle\s*class|class)\s*[:#-]\s*([A-Z0-9, /-]{2,30})", text, re.I)
+        if vehicle_class_match:
+            fields["vehicle_class"] = vehicle_class_match.group(1).strip().upper()
     elif doc_type == "REPAIR_ESTIMATE":
         items = []
         for line in text.splitlines():

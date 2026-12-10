@@ -35,8 +35,6 @@ jobs:
         run: ruff format backend tests
       - name: Ruff formatting
         run: ruff format --check backend tests
-      - name: Diagnose formatted OCR source before MyPy
-        run: nl -ba backend/claimpilot/ai/ocr_provider.py | sed -n '138,156p'
       - name: Mypy
         run: mypy backend/claimpilot
 
