@@ -43,7 +43,7 @@ from claimpilot.domain.schemas import (
 )
 from claimpilot.infrastructure.repository import ClaimPilotRepository
 from claimpilot.infrastructure.storage import LocalObjectStorage
-from claimpilot.infrastructure.telemetry import MetricsRegistry, new_trace_id, utc_now_iso
+from claimpilot.infrastructure.telemetry import MetricsRegistry, utc_now_iso
 from claimpilot.security.auth import (
     AuthContext,
     create_access_token,
@@ -747,7 +747,7 @@ class ClaimPilotService:
         else:
             new_status = ClaimStatus.REJECTED.value
 
-        updated = self.repo.update_claim(
+        self.repo.update_claim(
             claim_id,
             {
                 "status": new_status,

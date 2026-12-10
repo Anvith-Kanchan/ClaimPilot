@@ -41,11 +41,9 @@ from claimpilot.domain.irdai_rules import (
     verify_policy_coverage,
 )
 from claimpilot.domain.schemas import (
-    AssessmentOutput,
     CheckerFinding,
     CheckerReportOutput,
     DamageLineItemInput,
-    EvidenceReportOutput,
     IntakeAgentOutput,
     RoutingOutput,
 )

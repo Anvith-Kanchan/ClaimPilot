@@ -6,8 +6,6 @@ from types import SimpleNamespace
 
 import httpx
 from PIL import Image, ImageDraw
-from pypdf import PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from claimpilot.ai.ocr_provider import CloudDocumentAIProvider, FallbackOCRProvider, HeuristicFallbackOCRProvider
 from claimpilot.ai.vision_provider import LocalImageAnalysisProvider, MultimodalVisionProvider, FallbackVisionProvider, phash_distance

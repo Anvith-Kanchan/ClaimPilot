@@ -421,7 +421,7 @@ class ClaimPilotWSGIApp:
                 status=exc.code or 400,
                 trace_id=trace_id,
             )
-        except Exception as exc:
+        except Exception:
             logger.exception("Unhandled exception in request", extra={"extra_fields": {"trace_id": trace_id}})
             self.metrics.inc("http.error.internal")
             response = self._json_response(
