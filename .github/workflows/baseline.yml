@@ -1,25 +1,47 @@
-name: Baseline verification
+name: Phase gate verification
 
 on:
   push:
     branches:
       - production/distributed-claims-platform
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: read
 
 jobs:
-  baseline:
+  phase-1-gates:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: claimpilot_test
+          POSTGRES_USER: claimpilot
+          POSTGRES_PASSWORD: claimpilot-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U claimpilot -d claimpilot_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install current project dependencies
-        run: python -m pip install -r requirements.txt
-      - name: Run pre-upgrade baseline suite
+      - name: Install runtime and test dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Gate 1A - SQLite compatibility suite
         env:
           PYTHONPATH: backend
         run: python -m pytest -v tests
+      - name: Gate 1B - PostgreSQL migration and repository integration
+        env:
+          PYTHONPATH: backend
+          TEST_POSTGRES_URL: postgresql://claimpilot:claimpilot-test@127.0.0.1:5432/claimpilot_test
+        run: python -m pytest -v -m postgres tests/test_postgres_integration.py
