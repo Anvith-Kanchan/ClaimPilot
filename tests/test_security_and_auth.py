@@ -95,3 +95,11 @@ def test_uploaded_file_magic_byte_and_size_validation():
     # Oversized file must raise PayloadTooLargeError
     with pytest.raises(PayloadTooLargeError):
         validate_uploaded_file(filename="big.jpg", content=jpeg * 100, max_bytes=50)
+
+
+def test_repository_update_rejects_untrusted_field_identifiers(app):
+    with pytest.raises(ValueError, match="Unsupported claim update field"):
+        app.repo.update_claim(
+            "nonexistent-claim",
+            {"status = 'REJECTED'; DROP TABLE claims; --": "untrusted"},
+        )

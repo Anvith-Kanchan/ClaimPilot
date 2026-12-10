@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from claimpilot.ai.ocr_provider import build_ocr_provider
 from claimpilot.ai.vision_provider import build_vision_provider, phash_distance
@@ -284,7 +284,7 @@ def assess_claim_damage(ctx: Any) -> dict[str, Any]:
                 ))
             except Exception:
                 warnings.append(f"Unvalidated itemized estimate line in document {doc.get('document_id')}.")
-    source = "repair_estimate" if line_items else "zone_benchmark"
+    source: Literal["repair_estimate", "zone_benchmark"] = "repair_estimate" if line_items else "zone_benchmark"
     if not line_items:
         if doc_check.get("repair_estimate_amount") is not None:
             warnings.append("Quoted total found without itemized parts/labour; it was not split or used as a settlement input.")

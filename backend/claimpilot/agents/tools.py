@@ -15,7 +15,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from claimpilot.agents.bilingual import (
     INCIDENT_TYPE_KEYWORDS,
@@ -158,6 +158,7 @@ def intake_extract(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
     )
     police_needed = third_party or incident_type in {"theft", "fire"}
 
+    severity: Literal["minor", "moderate", "severe", "total_loss"]
     if any(k in lowered for k in SEVERE_KEYWORDS) or len(detected_zones) >= 4:
         severity = "severe"
     elif any(k in lowered for k in MODERATE_KEYWORDS) or len(detected_zones) >= 2:

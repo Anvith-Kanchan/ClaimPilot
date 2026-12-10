@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import importlib
 import io
 import re
 from datetime import datetime
@@ -148,9 +149,9 @@ class HeuristicFallbackOCRProvider:
             text = content.decode("utf-8", errors="ignore")
         fields = parse_document_fields(doc_type, text)
         if doc_type == "REPAIR_ESTIMATE" and "quoted_total_inr" not in fields:
-            hint = re.search(r"(?:INR|RS\.?|₹)[ _-]*([0-9][0-9,]*(?:\.\d{1,2})?)", filename, re.I)
-            if hint:
-                fields["quoted_total_inr"] = _decimal_string(hint.group(1))
+            filename_hint = re.search(r"(?:INR|RS\.?|₹)[ _-]*([0-9][0-9,]*(?:\.\d{1,2})?)", filename, re.I)
+            if filename_hint:
+                fields["quoted_total_inr"] = _decimal_string(filename_hint.group(1))
                 warnings.append("Quoted total inferred from filename only; no itemized evidence was verified.")
         if not text.strip():
             warnings.append("No embedded document text found; configure Tesseract or a cloud OCR endpoint.")
@@ -170,10 +171,10 @@ class LocalTesseractOCRProvider:
         if existing.raw_text.strip():
             return existing.model_copy(update={"provider_name": "local-pypdf"})
         try:
-            import pytesseract
+            pytesseract = importlib.import_module("pytesseract")
             from PIL import Image
             if content.startswith(b"%PDF"):
-                from pdf2image import convert_from_bytes
+                convert_from_bytes = importlib.import_module("pdf2image").convert_from_bytes
                 images = convert_from_bytes(content, first_page=1, last_page=10)
             else:
                 images = [Image.open(io.BytesIO(content)).convert("RGB")]
