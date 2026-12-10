@@ -807,21 +807,22 @@ class ClaimPilotService:
             settings=self.settings,
         )
         validate_workflow_spec(spec, enforce_safety=True)
-        wf = self.repo.create_workflow(
-            name=req.name,
-            description_nl=req.description_nl,
-            spec=spec.model_dump(mode="json", by_alias=True),
-            created_by=auth.user_id,
-            activate=req.activate,
-        )
-        self.repo.append_audit(
-            claim_id=None,
-            actor_id=auth.user_id,
-            actor_role=auth.role.value,
-            event_type="WORKFLOW_COMPILED",
-            payload={"workflow_id": wf["id"], "name": wf["name"], "version": wf["version"], "active": wf["is_active"]},
-            trace_id=trace_id,
-        )
+        with self.repo.db.transaction():
+            wf = self.repo.create_workflow(
+                name=req.name,
+                description_nl=req.description_nl,
+                spec=spec.model_dump(mode="json", by_alias=True),
+                created_by=auth.user_id,
+                activate=req.activate,
+            )
+            self.repo.append_audit(
+                claim_id=None,
+                actor_id=auth.user_id,
+                actor_role=auth.role.value,
+                event_type="WORKFLOW_COMPILED",
+                payload={"workflow_id": wf["id"], "name": wf["name"], "version": wf["version"], "active": wf["is_active"]},
+                trace_id=trace_id,
+            )
         return {"workflow": wf}
 
     def list_workflow_tools(self, auth: AuthContext) -> dict[str, Any]:
@@ -915,17 +916,18 @@ class ClaimPilotService:
         trace_id: str,
     ) -> dict[str, Any]:
         require_roles(auth, (UserRole.ADMIN,))
-        wf = self.repo.activate_workflow(req.workflow_id)
-        if not wf:
-            raise NotFoundError(f"Workflow '{req.workflow_id}' not found.")
-        self.repo.append_audit(
-            claim_id=None,
-            actor_id=auth.user_id,
-            actor_role=auth.role.value,
-            event_type="WORKFLOW_ACTIVATED",
-            payload={"workflow_id": wf["id"], "name": wf["name"], "version": wf["version"]},
-            trace_id=trace_id,
-        )
+        with self.repo.db.transaction():
+            wf = self.repo.activate_workflow(req.workflow_id)
+            if not wf:
+                raise NotFoundError(f"Workflow '{req.workflow_id}' not found.")
+            self.repo.append_audit(
+                claim_id=None,
+                actor_id=auth.user_id,
+                actor_role=auth.role.value,
+                event_type="WORKFLOW_ACTIVATED",
+                payload={"workflow_id": wf["id"], "name": wf["name"], "version": wf["version"]},
+                trace_id=trace_id,
+            )
         return {"workflow": wf}
 
     def list_notifications(self, auth: AuthContext) -> list[dict[str, Any]]:

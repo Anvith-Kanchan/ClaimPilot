@@ -101,3 +101,16 @@ The `.github/workflows/ci.yml` pipeline has parallel jobs for:
 - Docker Compose validation, image build and API health smoke test.
 
 Run the local fast suite with `PYTHONPATH=backend pytest -v -m "not postgres and not redis"`. Install `.[dev]` for Ruff, mypy, Bandit, pip-audit and coverage tools. Use `.[ocr]` plus system Tesseract/Poppler for local OCR on scanned documents.
+
+
+## Admin workflow studio
+
+Admins can open **No-Code Workflows** to generate a proposal from a natural-language policy, inspect the tool palette, drag and position nodes, edit dependencies and join semantics, configure retry/failure policies, define ALL/ANY/NOT conditions, edit the JSON source, validate, simulate, save a version and optionally activate it. Handlers can view saved workflow versions but do not receive the authoring controls. Every saved or activated workflow version writes an audit event with the request trace ID.
+
+The offline compiler supports the built-in motor-claims policy patterns and explicit clauses such as `WHEN policy is eligible THEN flag fraud for SIU ELSE log a compliance note`. It is intentionally bounded to registered tools, known output fields, a maximum of 25 workflow steps, 1–5 retries, bounded condition depth/size and regex safety checks. More advanced policies can be authored through the JSON source view or synthesized by a configured workflow JSON endpoint. The remote synthesis endpoint must return a `WorkflowSpec` object in the response body (or `{"spec": ...}`); failed or unavailable synthesis falls back to the offline compiler. It does not grant an agent the authority to approve or reject a claim.
+
+In asynchronous mode, the client polls the authenticated job and claim-events endpoints and displays the background state, step progress and current step. A queued submission is not presented as completed.
+
+## Deployment boundary
+
+This repository is a production-oriented reference implementation, not a certified insurer production deployment. Before handling real policyholder data, configure a secret manager, TLS/reverse proxy, durable object storage, backups/restore drills, structured log shipping, alert routing, load and failure testing, retention policy, and insurer-specific legal/regulatory controls. Demo accounts and local Compose passwords must not be used outside development.
