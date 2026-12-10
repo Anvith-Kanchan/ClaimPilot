@@ -336,3 +336,16 @@ def test_visual_workflow_studio_api_round_trip_preserves_ui_positions(client, ad
     assert response.status_code == 201, response.get_data(as_text=True)
     stored = response.get_json()["workflow"]["spec"]
     assert stored["steps"][0]["ui_position"] == {"x": 120.5, "y": 90.25}
+
+
+def test_async_job_progress_components_and_editor_json_access_boundary(client):
+    html = client.get("/").get_data(as_text=True)
+    builder = html.index('id="workflowBuilderPanel"')
+    json_editor = html.index('id="workflowJsonEditor"')
+    versions = html.index('id="workflowsList"')
+    assert builder < json_editor < versions
+    assert 'id="workflowRunStatus"' in html
+    app_js = client.get("/app.js").get_data(as_text=True)
+    assert "/api/v1/jobs/" in app_js
+    assert "/events" in app_js
+    assert "monitorWorkflowJob" in app_js

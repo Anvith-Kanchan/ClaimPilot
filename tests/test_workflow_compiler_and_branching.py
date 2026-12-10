@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from claimpilot.domain.exceptions import WorkflowValidationError
@@ -156,3 +158,123 @@ def test_admin_workflow_apis_rbac_validate_generate_save_and_simulate(client, ad
     })
     assert simulation.status_code == 200
     assert all(row["status"] in {"WOULD_RUN", "WOULD_SKIP"} for row in simulation.get_json()["steps"])
+
+
+def test_simulation_accepts_compact_claim_facing_attributes(app):
+    spec = compile_natural_language_workflow(
+        "When estimated settlement > INR 75000 then assign a senior surveyor."
+    )
+    result = app.engine.simulate_spec(spec, {
+        "incident_type": "collision",
+        "estimated_amount": "120000",
+        "eligible": True,
+        "duplicate_photo": False,
+    })
+    by_id = {step["step_id"]: step["status"] for step in result["steps"]}
+    senior = next(step for step in spec.steps if step.tool == "assign_senior_surveyor")
+    assert by_id[senior.id] == "WOULD_RUN"
+
+
+def test_explicit_if_then_else_parser_composes_general_policy_branches():
+    spec = compile_natural_language_workflow(
+        "When policy is eligible then flag fraud for SIU else log a compliance note. "
+        "Always run checker before notifying."
+    )
+    yes = next(step for step in spec.steps if step.id.startswith("policy_1_then_flag_fraud_siu"))
+    no = next(step for step in spec.steps if step.id.startswith("policy_1_else_log_compliance_note"))
+    merge = next(step for step in spec.steps if step.id == "policy_1_merge")
+    assert yes.condition.field == "policy_check.eligible"
+    assert no.condition.not_condition.field == "policy_check.eligible"
+    assert merge.branch_mode == "ANY_DEP_SUCCEEDS"
+    checker = next(step for step in spec.steps if step.tool == "checker_verify")
+    assert merge.id in checker.depends_on
+
+
+def test_llm_synthesis_uses_machine_readable_catalog_and_schema(monkeypatch):
+    from claimpilot.workflows.compiler import default_workflow_spec
+
+    expected = default_workflow_spec().model_dump(mode="json", by_alias=True)
+    captured = {}
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"spec": expected}
+
+    def fake_post(url, *, timeout, headers, json):
+        captured.update({"url": url, "timeout": timeout, "headers": headers, "payload": json})
+        return FakeResponse()
+
+    monkeypatch.setattr("httpx.post", fake_post)
+    settings = SimpleNamespace(
+        workflow_llm_api_url="https://workflow.example.test/generate",
+        ai_api_key="test-key",
+    )
+    result = compile_natural_language_workflow(
+        "Create a governed claim workflow and notify after checker verification.",
+        settings=settings,
+    )
+    assert result.model_dump(mode="json", by_alias=True) == expected
+    assert captured["headers"]["Authorization"] == "Bearer test-key"
+    assert captured["payload"]["tool_catalog"]
+    assert "steps" in captured["payload"]["workflow_spec_schema"]["properties"]
+
+
+def test_real_engine_executes_only_one_if_else_branch_and_merges(app):
+    from claimpilot.domain.enums import StepStatus, WorkflowRunStatus
+    from claimpilot.domain.schemas import WorkflowCondition, WorkflowStepSpec
+
+    policy = app.repo.get_policy("pol_comp_zerodep_01")
+    workflow = app.repo.get_active_workflow()
+    assert policy is not None and workflow is not None
+    claim = app.repo.create_claim({
+        "policy_id": policy["id"],
+        "customer_id": policy["user_id"],
+        "language": "en",
+        "status": "PROCESSING",
+        "incident_date": "2026-08-10",
+        "incident_location": "MG Road, Bengaluru",
+        "incident_description": "Minor collision damaged the front bumper and headlamp.",
+        "damaged_zones": ["front_bumper", "headlamp"],
+        "third_party_involved": False,
+        "drivable": True,
+        "workflow_id": workflow["id"],
+        "workflow_version": workflow["version"],
+    })
+    spec = default_workflow_spec()
+    english = WorkflowCondition(field="intake.language", operator="==", value="en")
+    spec.steps.extend([
+        WorkflowStepSpec(
+            id="if_english", name="English compliance path", tool="log_compliance_note",
+            depends_on=["intake"], condition=english,
+            params={"category": "LANGUAGE_PATH", "note": "English branch selected."},
+        ),
+        WorkflowStepSpec(
+            id="else_other_language", name="Other language path", tool="flag_fraud_siu",
+            depends_on=["intake"], condition=WorkflowCondition(not_condition=english),
+            params={"reason": "Alternate language branch test."},
+            on_failure="ROUTE_MANUAL_REVIEW",
+        ),
+        WorkflowStepSpec(
+            id="conditional_join", name="Conditional branch join", tool="log_compliance_note",
+            depends_on=["if_english", "else_other_language"], branch_mode="ANY_DEP_SUCCEEDS",
+            params={"category": "BRANCH_JOIN", "note": "One successful branch is sufficient."},
+        ),
+    ])
+    checker = next(step for step in spec.steps if step.tool == "checker_verify")
+    checker.depends_on.append("conditional_join")
+    run = app.engine.execute_run(
+        claim=claim,
+        policy=policy,
+        documents=[],
+        workflow_row={**workflow, "spec": spec.model_dump(mode="json", by_alias=True)},
+        trace_id="trc-real-branch-engine",
+    )
+    assert run["status"] == WorkflowRunStatus.COMPLETED.value
+    rows = {row["step_id"]: row for row in run["steps"]}
+    assert rows["if_english"]["status"] == StepStatus.COMPLETED.value
+    assert rows["else_other_language"]["status"] == StepStatus.SKIPPED.value
+    assert rows["conditional_join"]["status"] == StepStatus.COMPLETED.value
+    assert app.repo.get_claim(claim["id"])["status"] not in {"APPROVED", "REJECTED"}

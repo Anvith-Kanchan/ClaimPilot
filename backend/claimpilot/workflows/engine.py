@@ -114,6 +114,31 @@ class WorkflowEngine:
     def simulate_spec(self, spec: WorkflowSpec, sample_context: dict[str, Any]) -> dict[str, Any]:
         """Pure branch simulation that does not touch storage, DB or agent tools."""
         waves = validate_workflow_spec(spec, enforce_safety=True)
+        # Accept canonical tool-output contexts and compact claim-facing attributes.
+        context = copy.deepcopy(sample_context)
+        aliases = {
+            "incident_type": ("intake", "incident_type"),
+            "detected_zones": ("intake", "detected_zones"),
+            "eligible": ("policy_check", "eligible"),
+            "duplicate_photo": ("evidence", "near_duplicate_photo_detected"),
+            "missing_docs": ("doc_extraction", "missing_docs"),
+        }
+        for source, (namespace, field_name) in aliases.items():
+            if source not in context:
+                continue
+            bucket = context.setdefault(namespace, {})
+            if isinstance(bucket, dict):
+                bucket.setdefault(field_name, context[source])
+        estimated_amount = next(
+            (context[key] for key in ("estimated_amount_inr", "estimated_amount", "net_payable_estimate") if key in context),
+            None,
+        )
+        if estimated_amount is not None:
+            assessment = context.setdefault("assessment", {})
+            if isinstance(assessment, dict):
+                settlement = assessment.setdefault("settlement", {})
+                if isinstance(settlement, dict):
+                    settlement.setdefault("net_payable_estimate", estimated_amount)
         statuses: dict[str, str] = {}
         trace: list[dict[str, Any]] = []
         for wave_index, wave in enumerate(waves):
@@ -125,7 +150,7 @@ class WorkflowEngine:
                     deps_ready = any(value == "COMPLETED" for value in deps)
                 else:
                     deps_ready = all(value == "COMPLETED" for value in deps)
-                condition_ready = evaluate_condition(step.condition, sample_context)
+                condition_ready = evaluate_condition(step.condition, context)
                 run = deps_ready and condition_ready
                 statuses[step.id] = "COMPLETED" if run else "SKIPPED"
                 trace.append({

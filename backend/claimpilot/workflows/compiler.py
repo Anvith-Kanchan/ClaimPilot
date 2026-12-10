@@ -1,6 +1,7 @@
 """Safety-bounded NL workflow compiler and DAG validator."""
 from __future__ import annotations
 
+import logging
 import re
 from collections import deque
 from decimal import Decimal
@@ -11,6 +12,8 @@ from claimpilot.domain.exceptions import WorkflowValidationError
 from claimpilot.domain.schemas import RetryPolicy, WorkflowCondition, WorkflowSpec, WorkflowStepSpec
 from claimpilot.security.sanitizer import reject_if_malicious_workflow_prompt
 
+
+logger = logging.getLogger(__name__)
 
 KNOWN_CONDITION_FIELDS = {
     "intake.incident_type", "intake.detected_zones", "intake.language",
@@ -88,6 +91,29 @@ def _contains_terminal_decision(value: Any, key: str = "") -> bool:
         and key.lower() in {"status", "next_status", "decision", "claim_status", "target_status"}
         and value.strip().upper() in {"APPROVED", "REJECTED"}
     )
+
+
+def _condition_complexity(condition: WorkflowCondition | None, depth: int = 1) -> int:
+    if condition is None:
+        return 0
+    if depth > 8:
+        raise WorkflowValidationError("Condition nesting cannot exceed 8 levels.")
+    if condition.all is not None:
+        return 1 + sum(_condition_complexity(child, depth + 1) for child in condition.all)
+    if condition.any is not None:
+        return 1 + sum(_condition_complexity(child, depth + 1) for child in condition.any)
+    if condition.not_condition is not None:
+        return 1 + _condition_complexity(condition.not_condition, depth + 1)
+    if condition.operator == "regex":
+        if not isinstance(condition.value, str) or len(condition.value) > 128:
+            raise WorkflowValidationError("Regex conditions require a string pattern of at most 128 characters.")
+        if re.search(r"\([^)]*[+*][^)]*\)[+*{]", condition.value) or re.search(r"(?:\.\*|\.\+).*(?:\.\*|\.\+)", condition.value):
+            raise WorkflowValidationError("Regex condition contains a potentially catastrophic backtracking pattern.")
+        try:
+            re.compile(condition.value)
+        except re.error as exc:
+            raise WorkflowValidationError(f"Invalid regex condition: {exc}") from exc
+    return 1
 
 
 def enforce_workflow_safety_invariants(spec: WorkflowSpec) -> list[dict[str, Any]]:
@@ -186,6 +212,8 @@ def validate_workflow_spec(
         raise WorkflowValidationError("Workflow must contain between 1 and 25 steps.")
     step_map: dict[str, WorkflowStepSpec] = {}
     for step in spec.steps:
+        if _condition_complexity(step.condition) > 64:
+            raise WorkflowValidationError(f"Condition for step '{step.id}' contains more than 64 nodes.")
         if step.id in step_map:
             raise WorkflowValidationError(f"Duplicate workflow step id '{step.id}'.")
         if step.tool not in valid_tools:
@@ -295,6 +323,136 @@ def _llm_synthesize(description: str, settings: Any | None, default_threshold: D
     return WorkflowSpec.model_validate(data)
 
 
+def _condition_from_policy_phrase(phrase: str) -> tuple[WorkflowCondition, str] | None:
+    lowered = phrase.lower()
+    if "theft" in lowered or "fire" in lowered:
+        if "theft" in lowered and "fire" in lowered:
+            return _theft_fire_condition(), "intake"
+        value = "theft" if "theft" in lowered else "fire"
+        return WorkflowCondition(field="intake.incident_type", operator="==", value=value), "intake"
+    if "glass" in lowered and ("only" in lowered or "windshield" in lowered):
+        return WorkflowCondition(
+            field="intake.detected_zones", operator="contains", value="windshield"
+        ), "intake"
+    if "duplicate" in lowered or "reused photo" in lowered:
+        return WorkflowCondition(field="evidence.near_duplicate_photo_detected", operator="==", value=True), "evidence"
+    if "missing fir" in lowered or "fir missing" in lowered:
+        return WorkflowCondition(field="doc_extraction.missing_docs", operator="contains", value="FIR"), "doc_extraction"
+    if "eligible" in lowered or "policy active" in lowered:
+        return WorkflowCondition(field="policy_check.eligible", operator="==", value=True), "policy_check"
+    if "hindi" in lowered or "language is hi" in lowered:
+        return WorkflowCondition(field="intake.language", operator="==", value="hi"), "intake"
+    amount = re.search(
+        r"(?:estimated amount|estimate|estimated settlement|settlement|claim amount)\s*(?:is\s*)?(?:>|above|over|exceeds?|greater than)\s*(?:inr|rs\.?|₹)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(lakh|lakhs|lac|lacs)?",
+        phrase, re.I,
+    )
+    if amount:
+        value = Decimal(amount.group(1).replace(",", ""))
+        if amount.group(2):
+            value *= Decimal("100000")
+        return WorkflowCondition(
+            field="assessment.settlement.net_payable_estimate", operator=">", value=str(value)
+        ), "assessment"
+    return None
+
+
+def _tools_for_action_phrase(phrase: str) -> list[str]:
+    lowered = phrase.lower()
+    result: list[str] = []
+    if any(term in lowered for term in ("siu", "special investigation", "flag fraud", "fraud investigation")):
+        result.append("flag_fraud_siu")
+    if "senior surveyor" in lowered:
+        result.append("assign_senior_surveyor")
+    if any(term in lowered for term in ("glass fast", "fast-track glass", "fast track glass")):
+        result.append("check_glass_fast_track")
+    if any(term in lowered for term in ("request missing", "ask for", "require fir", "request fir")):
+        result.append("request_missing_docs")
+    if any(term in lowered for term in ("compliance note", "compliance annotation", "log compliance")):
+        result.append("log_compliance_note")
+    if any(term in lowered for term in ("notify customer", "send notification")):
+        result.append("notify_customer")
+    return list(dict.fromkeys(result))
+
+
+def _compose_explicit_if_then_else(spec: WorkflowSpec, prompt: str, retries: int) -> None:
+    """Compose explicit IF/WHEN -> THEN -> ELSE clauses into branch pairs and merge nodes."""
+    clause_pattern = re.compile(
+        r"\b(?:if|when)\s+(?P<condition>.+?)\s+then\s+(?P<yes>.+?)(?:\s+else\s+(?P<no>.+?))?(?=[.;]|$)",
+        re.IGNORECASE,
+    )
+    existing_ids = {step.id for step in spec.steps}
+    for clause_index, match in enumerate(clause_pattern.finditer(prompt), start=1):
+        parsed = _condition_from_policy_phrase(match.group("condition"))
+        if parsed is None:
+            continue
+        condition, producer_id = parsed
+        yes_tools = _tools_for_action_phrase(match.group("yes"))
+        no_phrase = match.group("no") or ""
+        no_tools = _tools_for_action_phrase(no_phrase)
+        if not yes_tools and not no_tools:
+            continue
+        if any(step.tool in yes_tools for step in spec.steps) and (
+            not no_tools or any(step.tool in no_tools for step in spec.steps)
+        ):
+            continue
+
+        branch_ids: list[str] = []
+        branch_definitions = [
+            ("then", yes_tools, condition, match.group("yes")),
+            ("else", no_tools, WorkflowCondition(not_condition=condition), no_phrase),
+        ]
+        for branch_name, tool_names, branch_condition, action_text in branch_definitions:
+            for tool_index, tool_name in enumerate(tool_names, start=1):
+                base_id = "policy_" + str(clause_index) + "_" + branch_name + "_" + tool_name
+                step_id = re.sub(r"[^a-zA-Z0-9_-]", "_", base_id)[:64]
+                suffix = 2
+                while step_id in existing_ids:
+                    step_id = base_id[:58] + "_" + str(suffix)
+                    suffix += 1
+                existing_ids.add(step_id)
+                params: dict[str, Any] = {}
+                if tool_name == "flag_fraud_siu":
+                    params["reason"] = action_text[:300] or "Administrator-defined SIU branch."
+                elif tool_name == "assign_senior_surveyor":
+                    params["reason"] = action_text[:300] or "Administrator-defined specialist assignment."
+                elif tool_name == "log_compliance_note":
+                    params.update({"category": "ADMIN_POLICY", "note": action_text[:500]})
+                elif tool_name == "check_glass_fast_track":
+                    params["max_amount_inr"] = "15000"
+                spec.steps.append(WorkflowStepSpec(
+                    id=step_id,
+                    name=branch_name.title() + ": " + tool_name.replace("_", " "),
+                    tool=tool_name,
+                    depends_on=[producer_id],
+                    condition=branch_condition,
+                    params=params,
+                    retry_policy=RetryPolicy(max_attempts=retries, backoff_multiplier=2.0),
+                    on_failure="ROUTE_MANUAL_REVIEW" if tool_name in {"flag_fraud_siu", "assign_senior_surveyor"} else "CONTINUE",
+                ))
+                branch_ids.append(step_id)
+
+        if len(branch_ids) >= 2:
+            merge_id = "policy_" + str(clause_index) + "_merge"
+            suffix = 2
+            while merge_id in existing_ids:
+                merge_id = "policy_" + str(clause_index) + "_merge_" + str(suffix)
+                suffix += 1
+            existing_ids.add(merge_id)
+            spec.steps.append(WorkflowStepSpec(
+                id=merge_id,
+                name="Conditional branch " + str(clause_index) + " merge",
+                tool="log_compliance_note",
+                depends_on=branch_ids,
+                branch_mode="ANY_DEP_SUCCEEDS",
+                params={"category": "POLICY_BRANCH_JOIN", "note": "Conditional policy branches rejoined."},
+                retry_policy=RetryPolicy(max_attempts=retries, backoff_multiplier=2.0),
+                on_failure="CONTINUE",
+            ))
+            checker = next((step for step in spec.steps if step.tool == "checker_verify"), None)
+            if checker and merge_id not in checker.depends_on:
+                checker.depends_on.append(merge_id)
+
+
 def compile_natural_language_workflow(
     description_nl: str,
     *,
@@ -307,8 +465,9 @@ def compile_natural_language_workflow(
         if proposed is not None:
             validate_workflow_spec(proposed, enforce_safety=True)
             return proposed
-    except Exception:
-        pass
+    except Exception as exc:
+        # Preserve offline operation but leave a safe operational breadcrumb.
+        logger.warning("Workflow LLM synthesis failed; using offline compiler (%s).", type(exc).__name__)
 
     lowered = cleaned.lower()
     threshold = _extract_threshold_inr(cleaned, default_threshold)
@@ -412,6 +571,7 @@ def compile_natural_language_workflow(
     # inserted from conditional NL clauses after the default DAG was created.
     for step in spec.steps:
         step.retry_policy = RetryPolicy(max_attempts=retries, backoff_multiplier=2.0)
+    _compose_explicit_if_then_else(spec, cleaned, retries)
     validate_workflow_spec(spec, enforce_safety=True)
     return spec
 
