@@ -74,7 +74,7 @@ class WorkflowWorker:
             return False
 
         trace_id = job["trace_id"]
-        prior_owner = job.get("lease_owner")
+        prior_owner = job.get("_previous_lease_owner")
         self.repo.append_audit(
             claim_id=job["claim_id"],
             actor_id=None,

@@ -84,6 +84,19 @@ class Settings:
             str(Path(__file__).resolve().parents[2] / "frontend"),
         )
     )
+    execution_mode: str = field(default_factory=lambda: _env("CLAIMPILOT_EXECUTION_MODE", default="sync").lower())
+    redis_stream_name: str = field(
+        default_factory=lambda: _env("CLAIMPILOT_REDIS_STREAM", default="claimpilot:workflow:jobs")
+    )
+    redis_consumer_group: str = field(
+        default_factory=lambda: _env("CLAIMPILOT_REDIS_CONSUMER_GROUP", default="claimpilot-workers")
+    )
+    worker_lease_seconds: int = field(
+        default_factory=lambda: int(_env("CLAIMPILOT_WORKER_LEASE_SECONDS", default="90"))
+    )
+    worker_heartbeat_seconds: int = field(
+        default_factory=lambda: int(_env("CLAIMPILOT_WORKER_HEARTBEAT_SECONDS", default="20"))
+    )
     seed_demo_data: bool = field(
         default_factory=lambda: _env("CLAIMPILOT_SEED_DEMO", "SEED_DEMO_DATA", "true").lower()
         in {"1", "true", "yes"}
