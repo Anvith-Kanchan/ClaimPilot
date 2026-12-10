@@ -400,7 +400,6 @@ class ClaimPilotRepository:
         workflow_version: int,
         trace_id: str,
         context: dict[str, Any] | None = None,
-        status: str = "RUNNING",
     ) -> dict[str, Any]:
         rid = new_id("wfr")
         now = utc_now_iso()
@@ -408,9 +407,9 @@ class ClaimPilotRepository:
             """
             INSERT INTO workflow_runs (
                 id, claim_id, workflow_id, workflow_version, status, context_json, trace_id, started_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, 'RUNNING', ?, ?, ?)
             """,
-            (rid, claim_id, workflow_id, int(workflow_version), status, _jdump(context or {}), trace_id, now),
+            (rid, claim_id, workflow_id, int(workflow_version), _jdump(context or {}), trace_id, now),
         )
         return self.get_workflow_run(rid)  # type: ignore[return-value]
 
@@ -632,100 +631,3 @@ class ClaimPilotRepository:
             """,
             (key, user_id, request_path, request_hash, int(status_code), _jdump(response), utc_now_iso()),
         )
-
-
-    # --- Durable workflow jobs ---
-    def create_workflow_job(
-        self,
-        *,
-        claim_id: str,
-        run_id: str,
-        workflow_id: str,
-        trace_id: str,
-        payload: dict[str, Any],
-        max_attempts: int = 5,
-    ) -> dict[str, Any]:
-        jid = new_id("job")
-        now = utc_now_iso()
-        self.db.execute(
-            """
-            INSERT INTO workflow_jobs (
-                id, claim_id, run_id, workflow_id, status, attempt_count, max_attempts,
-                payload_json, trace_id, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'QUEUED', 0, ?, ?, ?, ?, ?)
-            """,
-            (jid, claim_id, run_id, workflow_id, int(max_attempts), _jdump(payload), trace_id, now, now),
-        )
-        return self.get_workflow_job(jid)  # type: ignore[return-value]
-
-    def get_workflow_job(self, job_id: str) -> dict[str, Any] | None:
-        row = self.db.fetchone("SELECT * FROM workflow_jobs WHERE id = ?", (job_id,))
-        if not row:
-            return None
-        row["payload"] = _jload(row.pop("payload_json", "{}"), {})
-        return row
-
-    def update_workflow_job(self, job_id: str, **updates: Any) -> dict[str, Any] | None:
-        allowed = {
-            "status", "run_id", "attempt_count", "lease_owner", "lease_expires_at",
-            "last_error", "max_attempts",
-        }
-        fields = [(key, value) for key, value in updates.items() if key in allowed]
-        if not fields:
-            return self.get_workflow_job(job_id)
-        sets = [f"{key} = ?" for key, _ in fields]
-        params = [value for _, value in fields]
-        sets.append("updated_at = ?")
-        params.extend([utc_now_iso(), job_id])
-        self.db.execute(
-            f"UPDATE workflow_jobs SET {', '.join(sets)} WHERE id = ?",
-            tuple(params),
-        )
-        return self.get_workflow_job(job_id)
-
-    def acquire_workflow_job_lease(
-        self, job_id: str, *, worker_id: str, lease_seconds: int
-    ) -> dict[str, Any] | None:
-        from datetime import datetime, timedelta, timezone
-
-        now = datetime.now(timezone.utc)
-        now_iso = now.isoformat()
-        expires = (now + timedelta(seconds=lease_seconds)).isoformat()
-        with self.db.transaction():
-            current = self.get_workflow_job(job_id)
-            if not current:
-                return None
-            terminal = {"COMPLETED", "DEAD_LETTER"}
-            if current["status"] in terminal:
-                return None
-            if current.get("lease_expires_at") and current["lease_expires_at"] >= now_iso:
-                return None
-            self.db.execute(
-                """
-                UPDATE workflow_jobs
-                SET status = 'CLAIMED', lease_owner = ?, lease_expires_at = ?,
-                    attempt_count = attempt_count + 1, updated_at = ?
-                WHERE id = ?
-                """,
-                (worker_id, expires, now_iso, job_id),
-            )
-            leased = self.get_workflow_job(job_id)
-            return leased if leased and leased.get("lease_owner") == worker_id else None
-
-    def renew_workflow_job_lease(
-        self, job_id: str, *, worker_id: str, lease_seconds: int
-    ) -> bool:
-        from datetime import datetime, timedelta, timezone
-
-        now = datetime.now(timezone.utc)
-        expires = (now + timedelta(seconds=lease_seconds)).isoformat()
-        self.db.execute(
-            """
-            UPDATE workflow_jobs
-            SET lease_expires_at = ?, updated_at = ?
-            WHERE id = ? AND lease_owner = ? AND status IN ('CLAIMED', 'RUNNING')
-            """,
-            (expires, now.isoformat(), job_id, worker_id),
-        )
-        row = self.get_workflow_job(job_id)
-        return bool(row and row.get("lease_owner") == worker_id and row.get("lease_expires_at") == expires)

@@ -35,6 +35,7 @@ from claimpilot.domain.schemas import (
 )
 from claimpilot.infrastructure.db import Database
 from claimpilot.infrastructure.repository import ClaimPilotRepository
+from claimpilot.infrastructure.queue import RedisStreamWorkflowQueue, SyncInProcessQueue
 from claimpilot.infrastructure.seed import seed_demo_data
 from claimpilot.infrastructure.storage import LocalObjectStorage
 from claimpilot.infrastructure.telemetry import MetricsRegistry, get_logger, new_trace_id
@@ -55,12 +56,24 @@ class ClaimPilotWSGIApp:
         self.repo = ClaimPilotRepository(self.db)
         self.storage = LocalObjectStorage(self.settings.upload_dir)
         self.engine = WorkflowEngine(self.repo, self.settings, self.metrics)
+        if self.settings.redis_url:
+            self.queue = RedisStreamWorkflowQueue(
+                self.settings.redis_url,
+                stream_name=self.settings.redis_stream_name,
+                consumer_group=self.settings.redis_consumer_group,
+                min_idle_ms=max(1000, self.settings.worker_lease_seconds * 1000),
+            )
+        else:
+            self.queue = SyncInProcessQueue()
+        if self.settings.execution_mode == "async" and not self.settings.redis_url:
+            raise RuntimeError("CLAIMPILOT_EXECUTION_MODE=async requires CLAIMPILOT_REDIS_URL.")
         self.service = ClaimPilotService(
             repo=self.repo,
             storage=self.storage,
             engine=self.engine,
             settings=self.settings,
             metrics=self.metrics,
+            queue=self.queue,
         )
         if self.settings.seed_demo_data:
             seed_demo_data(self.repo, manual_review_threshold_inr=self.settings.manual_review_threshold_inr)
@@ -77,6 +90,8 @@ class ClaimPilotWSGIApp:
                 Rule("/api/v1/notifications", endpoint="notifications_list", methods=["GET"]),
                 Rule("/api/v1/claims", endpoint="claims_collection", methods=["GET", "POST"]),
                 Rule("/api/v1/claims/<claim_id>", endpoint="claim_detail", methods=["GET"]),
+                Rule("/api/v1/claims/<claim_id>/events", endpoint="claim_events", methods=["GET"]),
+                Rule("/api/v1/jobs/<job_id>", endpoint="job_detail", methods=["GET"]),
                 Rule("/api/v1/claims/<claim_id>/messages", endpoint="claim_messages", methods=["POST"]),
                 Rule("/api/v1/claims/<claim_id>/documents", endpoint="claim_documents", methods=["POST"]),
                 Rule(
@@ -147,13 +162,26 @@ class ClaimPilotWSGIApp:
         endpoint, values = adapter.match()
 
         if endpoint == "health":
+            db_ok = self.db.ping()
+            redis_ok = self.queue.health()
+            queue_depth = self.queue.depth()
+            self.metrics.set_gauge("workflow_queue_depth", queue_depth)
+            body = {
+                "status": "ok" if db_ok and redis_ok else "degraded",
+                "service": "claimpilot",
+                "env": self.settings.env,
+                "db": "ok" if db_ok else "unavailable",
+                "redis": "ok" if redis_ok else "not_configured_or_unavailable",
+                "worker_queue_depth": queue_depth,
+            }
             return self._json_response(
-                {"status": "ok", "service": "claimpilot", "env": self.settings.env},
-                status=200,
-                trace_id=trace_id,
+                body, status=200 if db_ok and redis_ok else 503, trace_id=trace_id
             )
 
         if endpoint == "metrics":
+            self.metrics.set_gauge("workflow_queue_depth", self.queue.depth())
+            if hasattr(self.queue, "dead_letter_depth"):
+                self.metrics.set_gauge("workflow_dead_letter_depth", self.queue.dead_letter_depth())
             if "text/plain" in request.headers.get("Accept", "") or request.args.get("format") == "prometheus":
                 resp = Response(self.metrics.to_prometheus(), status=200, mimetype="text/plain; version=0.0.4")
                 resp.headers["X-Trace-Id"] = trace_id
@@ -207,12 +235,23 @@ class ClaimPilotWSGIApp:
                 trace_id=trace_id,
                 idempotency_key=idem_key,
                 request_path=request.path,
+                force_sync=request.args.get("sync", "").lower() == "true",
             )
             return self._json_response(body, status=status_code, trace_id=trace_id)
 
         if endpoint == "claim_detail":
             return self._json_response(
                 self.service.get_claim_detail(auth, values["claim_id"]), status=200, trace_id=trace_id
+            )
+
+        if endpoint == "job_detail":
+            return self._json_response(
+                self.service.get_workflow_job(auth, values["job_id"]), status=200, trace_id=trace_id
+            )
+
+        if endpoint == "claim_events":
+            return self._json_response(
+                self.service.get_claim_events(auth, values["claim_id"]), status=200, trace_id=trace_id
             )
 
         if endpoint == "claim_messages":
@@ -239,8 +278,9 @@ class ClaimPilotWSGIApp:
                 declared_mime=uploaded.mimetype,
                 damage_zone=damage_zone,
                 trace_id=trace_id,
+                force_sync=request.args.get("sync", "").lower() == "true",
             )
-            return self._json_response(result, status=201, trace_id=trace_id)
+            return self._json_response(result, status=202 if result.get("run_status") == "QUEUED" else 201, trace_id=trace_id)
 
         if endpoint == "claim_document":
             document, content = self.service.get_claim_document(
@@ -264,8 +304,11 @@ class ClaimPilotWSGIApp:
             require_roles(auth, (UserRole.HANDLER, UserRole.ADMIN))
             req = self._validate_model(RetryWorkflowRequest, self._parse_json(request))
             return self._json_response(
-                self.service.retry_claim_workflow(auth, values["claim_id"], req, trace_id=trace_id),
-                status=200,
+                self.service.retry_claim_workflow(
+                    auth, values["claim_id"], req, trace_id=trace_id,
+                    force_sync=request.args.get("sync", "").lower() == "true",
+                ),
+                status=202 if self.settings.redis_url and request.args.get("sync", "").lower() != "true" else 200,
                 trace_id=trace_id,
             )
 

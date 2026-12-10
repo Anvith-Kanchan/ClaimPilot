@@ -66,12 +66,67 @@ class ClaimPilotService:
         engine: WorkflowEngine,
         settings: Settings,
         metrics: MetricsRegistry,
+        queue: Any | None = None,
     ) -> None:
         self.repo = repo
         self.storage = storage
         self.engine = engine
         self.settings = settings
         self.metrics = metrics
+        if queue is None:
+            from claimpilot.infrastructure.queue import SyncInProcessQueue
+            queue = SyncInProcessQueue()
+        self.queue = queue
+        self.async_execution = bool(settings.redis_url) or settings.execution_mode == "async"
+        if self.async_execution and not settings.redis_url:
+            raise RuntimeError("CLAIMPILOT_EXECUTION_MODE=async requires CLAIMPILOT_REDIS_URL.")
+
+    def _enqueue_workflow_job(
+        self,
+        *,
+        claim: dict[str, Any],
+        policy: dict[str, Any],
+        workflow_row: dict[str, Any],
+        trace_id: str,
+        resume_from_run_id: str | None = None,
+        simulate_failures: dict[str, int] | None = None,
+        actor_id: str | None = None,
+        actor_role: str = "SYSTEM",
+    ) -> dict[str, Any]:
+        payload = {
+            "claim_id": claim["id"],
+            "policy_id": policy["id"],
+            "workflow_id": workflow_row["id"],
+            "workflow_version": workflow_row["version"],
+            "resume_from_run_id": resume_from_run_id,
+            "simulate_failures": simulate_failures,
+        }
+        with self.repo.db.transaction():
+            run = self.repo.create_workflow_run(
+                claim_id=claim["id"],
+                workflow_id=workflow_row["id"],
+                workflow_version=workflow_row["version"],
+                trace_id=trace_id,
+                status="PENDING",
+            )
+            job = self.repo.create_workflow_job(
+                claim_id=claim["id"],
+                run_id=run["id"],
+                workflow_id=workflow_row["id"],
+                trace_id=trace_id,
+                payload=payload,
+            )
+            self.repo.append_audit(
+                claim_id=claim["id"],
+                actor_id=actor_id,
+                actor_role=actor_role,
+                event_type="WORKFLOW_JOB_QUEUED",
+                payload={"job_id": job["id"], "run_id": run["id"], "workflow_version": workflow_row["version"]},
+                trace_id=trace_id,
+            )
+        self.queue.enqueue(job["id"], payload)
+        self.metrics.inc("workflow_jobs.enqueued")
+        return job
 
     # --- Auth ---
     def _sanitize_user(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -250,6 +305,7 @@ class ClaimPilotService:
         trace_id: str,
         idempotency_key: str | None = None,
         request_path: str = "/api/v1/claims",
+        force_sync: bool = False,
     ) -> tuple[int, dict[str, Any]]:
         payload_dict = req.model_dump(mode="json")
         req_hash = _request_hash(payload_dict)
@@ -317,30 +373,38 @@ class ClaimPilotService:
             trace_id=trace_id,
         )
 
-        run = self.engine.execute_run(
-            claim=claim,
-            policy=policy,
-            documents=[],
-            workflow_row=wf,
-            trace_id=trace_id,
-            simulate_failures=req.simulate_failures,
-        )
-        self._apply_workflow_run_to_claim(
-            claim=claim, run=run, trace_id=trace_id, emit_intake_message=True
-        )
+        if self.async_execution and not force_sync:
+            job = self._enqueue_workflow_job(
+                claim=claim, policy=policy, workflow_row=wf, trace_id=trace_id,
+                simulate_failures=req.simulate_failures, actor_id=auth.user_id, actor_role=auth.role.value,
+            )
+            bundle = {**self._build_claim_bundle(claim["id"]), "job": job, "run_status": "QUEUED"}
+            status_code = 202
+        else:
+            run = self.engine.execute_run(
+                claim=claim,
+                policy=policy,
+                documents=[],
+                workflow_row=wf,
+                trace_id=trace_id,
+                simulate_failures=req.simulate_failures,
+            )
+            self._apply_workflow_run_to_claim(
+                claim=claim, run=run, trace_id=trace_id, emit_intake_message=True
+            )
+            bundle = self._build_claim_bundle(claim["id"])
+            status_code = 201
         self.metrics.inc("claims.created")
-
-        bundle = self._build_claim_bundle(claim["id"])
         if idempotency_key:
             self.repo.save_idempotency_record(
                 key=idempotency_key,
                 user_id=auth.user_id,
                 request_path=request_path,
                 request_hash=req_hash,
-                status_code=201,
+                status_code=status_code,
                 response=bundle,
             )
-        return 201, bundle
+        return status_code, bundle
 
     def list_claims(self, auth: AuthContext, *, status: str | None = None) -> list[dict[str, Any]]:
         if auth.role == UserRole.CUSTOMER:
@@ -446,6 +510,7 @@ class ClaimPilotService:
         declared_mime: str | None,
         damage_zone: str | None,
         trace_id: str,
+        force_sync: bool = False,
     ) -> dict[str, Any]:
         claim = self.repo.get_claim(claim_id)
         if not claim:
@@ -496,24 +561,34 @@ class ClaimPilotService:
         )
 
         # Re-run workflow with updated documents unless claim is already finalized
+        queued_job = None
         if claim["status"] not in (ClaimStatus.APPROVED.value, ClaimStatus.REJECTED.value):
             policy = self.repo.get_policy(claim["policy_id"])
             wf = self.repo.get_workflow(claim["workflow_id"]) if claim.get("workflow_id") else self.repo.get_active_workflow()
             assert policy is not None and wf is not None
-            docs = self.repo.list_documents(claim_id)
-            run = self.engine.execute_run(
-                claim=claim,
-                policy=policy,
-                documents=docs,
-                workflow_row=wf,
-                trace_id=trace_id,
-            )
-            self._apply_workflow_run_to_claim(claim=claim, run=run, trace_id=trace_id)
+            if self.async_execution and not force_sync:
+                queued_job = self._enqueue_workflow_job(
+                    claim=claim, policy=policy, workflow_row=wf, trace_id=trace_id,
+                    actor_id=auth.user_id, actor_role=auth.role.value,
+                )
+            else:
+                docs = self.repo.list_documents(claim_id)
+                run = self.engine.execute_run(
+                    claim=claim,
+                    policy=policy,
+                    documents=docs,
+                    workflow_row=wf,
+                    trace_id=trace_id,
+                )
+                self._apply_workflow_run_to_claim(claim=claim, run=run, trace_id=trace_id)
 
         self.metrics.inc("documents.uploaded")
         refreshed_doc = self.repo.get_document(doc["id"])
         safe_document = {key: value for key, value in refreshed_doc.items() if key != "storage_key"}
-        return {"document": safe_document, **self._build_claim_bundle(claim_id)}
+        result = {"document": safe_document, **self._build_claim_bundle(claim_id)}
+        if queued_job:
+            result.update({"job": queued_job, "run_status": "QUEUED"})
+        return result
 
     def retry_claim_workflow(
         self,
@@ -522,6 +597,7 @@ class ClaimPilotService:
         req: RetryWorkflowRequest,
         *,
         trace_id: str,
+        force_sync: bool = False,
     ) -> dict[str, Any]:
         require_roles(auth, (UserRole.HANDLER, UserRole.ADMIN))
         claim = self.repo.get_claim(claim_id)
@@ -545,6 +621,15 @@ class ClaimPilotService:
             payload={"resume_from_run_id": resume_id},
             trace_id=trace_id,
         )
+
+        if self.async_execution and not force_sync:
+            job = self._enqueue_workflow_job(
+                claim=claim, policy=policy, workflow_row=wf, trace_id=trace_id,
+                resume_from_run_id=resume_id,
+                simulate_failures={} if req.clear_simulated_failures else None,
+                actor_id=auth.user_id, actor_role=auth.role.value,
+            )
+            return {**self._build_claim_bundle(claim_id), "job": job, "run_status": "QUEUED"}
 
         run = self.engine.execute_run(
             claim=claim,
@@ -753,3 +838,26 @@ class ClaimPilotService:
         if auth.role == UserRole.CUSTOMER:
             return self.repo.list_notifications(user_id=auth.user_id)
         return self.repo.list_notifications()
+
+
+    def get_workflow_job(self, auth: AuthContext, job_id: str) -> dict[str, Any]:
+        job = self.repo.get_workflow_job(job_id)
+        if not job:
+            raise NotFoundError(f"Workflow job '{job_id}' not found.")
+        claim = self.repo.get_claim(job["claim_id"])
+        if not claim:
+            raise NotFoundError(f"Claim '{job['claim_id']}' not found.")
+        self._assert_claim_access(auth, claim)
+        return {"job": job, "claim_status": claim["status"]}
+
+    def get_claim_events(self, auth: AuthContext, claim_id: str) -> dict[str, Any]:
+        claim = self.repo.get_claim(claim_id)
+        if not claim:
+            raise NotFoundError(f"Claim '{claim_id}' not found.")
+        self._assert_claim_access(auth, claim)
+        return {
+            "claim_id": claim_id,
+            "status": claim["status"],
+            "events": self.repo.list_audit_events(claim_id),
+            "workflow_runs": self.repo.list_workflow_runs(claim_id),
+        }
