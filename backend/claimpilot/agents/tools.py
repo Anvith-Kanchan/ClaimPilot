@@ -347,7 +347,10 @@ def checker_verify(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
         )
 
     # 2. Check duplicate photo hash (within claim or cross-claim fraud indicator)
-    if evidence.get("duplicate_hash_detected") or int(evidence.get("duplicate_count", 0)) > 0:
+    if evidence.get("duplicate_hash_detected") or any(
+        match.get("type") in {"within_claim", "cross_claim"}
+        for match in evidence.get("duplicate_matches", [])
+    ):
         findings.append(
             CheckerFinding(
                 code="DUPLICATE_PHOTO_HASH",

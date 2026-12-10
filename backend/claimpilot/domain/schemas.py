@@ -127,6 +127,7 @@ class EvidenceReportOutput(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     notes: list[str] = Field(default_factory=list)
     near_duplicate_photo_detected: bool = False
+    near_duplicate_count: int = 0
     near_duplicate_matches: list[dict[str, Any]] = Field(default_factory=list)
     vision_detected_zones: list[str] = Field(default_factory=list)
     claim_zone_discrepancies: list[str] = Field(default_factory=list)

@@ -9,7 +9,9 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from claimpilot.ai.ocr_provider import CloudDocumentAIProvider, FallbackOCRProvider, HeuristicFallbackOCRProvider
-from claimpilot.ai.vision_provider import LocalImageAnalysisProvider, phash_distance
+from claimpilot.ai.vision_provider import (
+    LocalImageAnalysisProvider, MultimodalVisionProvider, FallbackVisionProvider, VisionDamageResult, phash_distance
+)
 from claimpilot.agents.intelligence import analyze_photo_evidence, assess_claim_damage, extract_document_evidence
 from claimpilot.agents.tools import ToolContext, checker_verify
 from claimpilot.domain.enums import CheckerVerdict
@@ -229,3 +231,34 @@ def test_assessment_uses_extracted_line_items_and_irdai_math_only(app):
     assert result["source"] == "repair_estimate"
     assert result["line_items"][0]["parts_cost"] == "12000"
     assert Decimal(result["settlement"]["net_payable_estimate"]) >= Decimal("0")
+
+
+def test_cloud_multimodal_vision_response_is_schema_validated_and_falls_back():
+    response_body = {
+        "detected_zones": ["front_bumper"],
+        "severity": "moderate",
+        "damaged_parts": ["front bumper"],
+        "image_quality_score": 0.91,
+        "tamper_signals": [],
+        "perceptual_hash": "0123456789abcdef",
+        "confidence": 0.88,
+        "provider_name": "mock-vision",
+        "warnings": [],
+    }
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json=response_body)
+    ))
+    cloud = MultimodalVisionProvider("https://vision.example.test/analyze", "test-key", client=client)
+    parsed = cloud.analyze(content=b"image-bytes", mime_type="image/jpeg")
+    assert parsed.provider_name == "mock-vision"
+    assert parsed.detected_zones == ["front_bumper"]
+
+    failing_client = httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(503, json={"error": "offline"})
+    ))
+    failing = MultimodalVisionProvider("https://vision.example.test/analyze", "test-key", client=failing_client)
+    fallback = FallbackVisionProvider(failing, LocalImageAnalysisProvider())
+    local_image = image_bytes(90)
+    result = fallback.analyze(content=local_image, mime_type="image/jpeg")
+    assert result.provider_name == "local-image-analysis"
+    assert any("Primary vision failed" in warning for warning in result.warnings)

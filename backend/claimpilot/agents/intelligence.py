@@ -115,8 +115,15 @@ def extract_document_evidence(ctx: Any, required_docs: list[str]) -> dict[str, A
     missing = [item for item in required_docs if item not in uploaded_types]
     if missing:
         warnings.append(f"Missing required documents: {', '.join(missing)}")
-    confidences = [item["confidence"] for item in extracted_docs if item["confidence"] > 0]
-    confidence = min(confidences) if confidences else (0.92 if not missing else 0.85)
+    # The workflow-stage confidence measures completeness/routing readiness. Raw OCR
+    # confidence remains attached to each document. A doc with no extractable fields
+    # must not masquerade as high-confidence extraction, nor force a false workflow
+    # LOW_CONFIDENCE flag for an otherwise fully completed deterministic check.
+    confidences = [
+        item["confidence"] for item in extracted_docs
+        if item["confidence"] > 0 and item["extracted_fields"]
+    ]
+    confidence = min(confidences) if confidences else (0.90 if not missing else 0.85)
     return {
         "required_docs": required_docs,
         "uploaded_doc_types": sorted(uploaded_types),
@@ -239,7 +246,7 @@ def analyze_photo_evidence(ctx: Any) -> dict[str, Any]:
     report = EvidenceReportOutput(
         total_photos=len(photos),
         unique_photos=len(seen_hashes),
-        duplicate_count=len(exact_matches) + len(near_matches),
+        duplicate_count=len(exact_matches),
         duplicate_hash_detected=exact,
         duplicate_matches=exact_matches,
         covered_zones=sorted(covered_zones),
@@ -248,6 +255,7 @@ def analyze_photo_evidence(ctx: Any) -> dict[str, Any]:
         confidence=confidence,
         notes=notes,
         near_duplicate_photo_detected=near,
+        near_duplicate_count=len(near_matches),
         near_duplicate_matches=near_matches,
         vision_detected_zones=sorted(vision_zones),
         claim_zone_discrepancies=discrepancies,
