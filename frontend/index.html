@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClaimPilot — Indian Motor Insurance Claims Platform</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">CP</div>
+      <div>
+        <h1>ClaimPilot</h1>
+        <p class="subtitle" data-i18n="subtitle">Agentic Indian Motor Insurance Claims &amp; Governance</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <select id="langToggle" aria-label="Language selector">
+        <option value="en">English</option>
+        <option value="hi">हिंदी (Hindi)</option>
+      </select>
+      <div id="userBadge" class="user-badge hidden">
+        <span id="userName"></span>
+        <span id="userRole" class="pill"></span>
+        <button id="logoutBtn" class="btn btn-ghost">Logout</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Auth View -->
+    <section id="authSection" class="card auth-card">
+      <h2 data-i18n="sign_in_title">Sign in to ClaimPilot</h2>
+      <p class="muted" data-i18n="sign_in_hint">
+        Use demo credentials below to explore Customer FNOL, Handler Workbench, or Admin Workflow Builder.
+      </p>
+      <form id="loginForm" class="stack">
+        <label>
+          <span data-i18n="email">Email</span>
+          <input type="email" id="loginEmail" required placeholder="arjun.mehta@example.in" />
+        </label>
+        <label>
+          <span data-i18n="password">Password</span>
+          <input type="password" id="loginPassword" required placeholder="Customer@123" />
+        </label>
+        <button type="submit" class="btn btn-primary" data-i18n="sign_in_btn">Sign In</button>
+      </form>
+      <div id="authError" class="alert alert-error hidden"></div>
+
+      <div class="demo-creds">
+        <h3 data-i18n="quick_demo">Quick Demo Accounts</h3>
+        <div class="grid-3">
+          <button type="button" class="btn btn-outline demo-login" data-email="arjun.mehta@example.in" data-pass="Customer@123">
+            <strong>Customer (EN)</strong><span>Arjun Mehta</span>
+          </button>
+          <button type="button" class="btn btn-outline demo-login" data-email="meera.iyer@example.in" data-pass="Customer@123">
+            <strong>Customer (HI)</strong><span>Meera Iyer</span>
+          </button>
+          <button type="button" class="btn btn-outline demo-login" data-email="priya.sharma@claimpilot.in" data-pass="Handler@123">
+            <strong>Handler</strong><span>Priya Sharma</span>
+          </button>
+          <button type="button" class="btn btn-outline demo-login" data-email="vikram.rao@claimpilot.in" data-pass="Admin@123">
+            <strong>Admin</strong><span>Vikram Rao</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main App Shell -->
+    <section id="appSection" class="hidden">
+      <nav class="tabs" id="mainTabs">
+        <button class="tab active" data-tab="claimsTab" data-i18n="tab_claims">Claims</button>
+        <button class="tab" data-tab="newClaimTab" id="tabNewClaim" data-i18n="tab_new_claim">File FNOL Claim</button>
+        <button class="tab hidden" data-tab="workflowsTab" id="tabWorkflows" data-i18n="tab_workflows">No-Code Workflows</button>
+      </nav>
+
+      <div id="globalToast" class="alert hidden"></div>
+
+      <!-- Claims List + Detail Split -->
+      <div id="claimsTab" class="tab-panel">
+        <div class="split-layout">
+          <div class="card">
+            <div class="card-header">
+              <h2 data-i18n="claims_queue">Claims</h2>
+              <button id="refreshClaimsBtn" class="btn btn-ghost">Refresh</button>
+            </div>
+            <div id="claimsList" class="list"></div>
+          </div>
+
+          <div class="card" id="claimDetailPanel">
+            <div id="claimEmptyState" class="muted">Select a claim to view settlement math, DAG execution, documents, and chat.</div>
+            <div id="claimDetailContent" class="hidden stack">
+              <div class="detail-header">
+                <div>
+                  <h2 id="detailClaimNumber"></h2>
+                  <p id="detailMeta" class="muted"></p>
+                </div>
+                <span id="detailStatus" class="pill"></span>
+              </div>
+
+              <!-- Settlement & Checker Cards -->
+              <div class="grid-2">
+                <div class="subcard">
+                  <h3>IRDAI Settlement Breakdown</h3>
+                  <div id="settlementBox" class="kv-list"></div>
+                </div>
+                <div class="subcard">
+                  <h3>Maker-Checker Audit</h3>
+                  <div id="checkerBox"></div>
+                </div>
+              </div>
+
+              <!-- Handler/Admin Actions -->
+              <div id="handlerActionsBox" class="subcard hidden">
+                <h3>Human-in-the-Loop Decision</h3>
+                <div class="stack">
+                  <textarea id="decisionReason" rows="2" placeholder="Enter audit-ready approval or rejection reason (min 5 chars)..."></textarea>
+                  <label class="checkbox-row hidden" id="overrideWrap">
+                    <input type="checkbox" id="overrideCheckerBlock" />
+                    <span>Admin Override Checker BLOCK</span>
+                  </label>
+                  <div class="btn-row">
+                    <button id="approveBtn" class="btn btn-success">Approve Claim</button>
+                    <button id="rejectBtn" class="btn btn-danger">Reject Claim</button>
+                    <button id="retryWorkflowBtn" class="btn btn-outline">Retry / Resume Workflow</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Documents & Upload -->
+              <div class="subcard">
+                <h3>Documents &amp; Damage Photos</h3>
+                <div id="missingDocsNotice" class="muted"></div>
+                <ul id="documentsList" class="doc-list"></ul>
+                <form id="uploadDocForm" class="inline-form">
+                  <select id="uploadDocType" required>
+                    <option value="RC">RC (Registration Certificate)</option>
+                    <option value="DRIVING_LICENSE">Driving License</option>
+                    <option value="DAMAGE_PHOTO">Damage Photo</option>
+                    <option value="REPAIR_ESTIMATE">Repair Estimate</option>
+                    <option value="FIR">Police FIR</option>
+                    <option value="POLICY_COPY">Policy Copy</option>
+                  </select>
+                  <input type="text" id="uploadDamageZone" placeholder="Damage zone (optional, e.g. front_bumper)" />
+                  <input type="file" id="uploadFileInput" required accept=".jpg,.jpeg,.png,.webp,.pdf" />
+                  <button type="submit" class="btn btn-primary">Upload</button>
+                </form>
+              </div>
+
+              <!-- Bilingual Chat -->
+              <div class="subcard">
+                <h3>Bilingual Claim Assistant Chat (EN / हिंदी)</h3>
+                <div id="chatMessages" class="chat-box"></div>
+                <form id="chatForm" class="inline-form">
+                  <input type="text" id="chatInput" required placeholder="Ask about status, missing docs, or write in Hindi/Hinglish..." />
+                  <button type="submit" class="btn btn-primary">Send</button>
+                </form>
+              </div>
+
+              <!-- DAG Execution Timeline -->
+              <div class="subcard">
+                <h3>Workflow DAG Runs &amp; Step Retries</h3>
+                <div id="workflowRunsBox"></div>
+              </div>
+
+              <!-- Audit Log -->
+              <div class="subcard">
+                <h3>Immutable Audit Trail</h3>
+                <div id="auditLogBox" class="audit-list"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- New FNOL Claim Tab -->
+      <div id="newClaimTab" class="tab-panel hidden">
+        <div class="card">
+          <h2 data-i18n="file_claim_title">File Motor Accident Claim (FNOL)</h2>
+          <form id="newClaimForm" class="stack">
+            <div class="grid-2">
+              <label>
+                <span>Policy</span>
+                <select id="policySelect" required></select>
+              </label>
+              <label>
+                <span>Incident Date</span>
+                <input type="date" id="incidentDate" required />
+              </label>
+            </div>
+            <label>
+              <span>Incident Location</span>
+              <input type="text" id="incidentLocation" required placeholder="ORR Bellandur, Bengaluru, Karnataka" />
+            </label>
+            <label>
+              <span>Incident Description (English, Hindi, or Hinglish)</span>
+              <textarea id="incidentDescription" rows="4" required placeholder="Rear-ended at traffic signal. Front bumper cracked and right headlamp broken."></textarea>
+            </label>
+            <div class="grid-2">
+              <label class="checkbox-row">
+                <input type="checkbox" id="thirdPartyInvolved" />
+                <span>Third-party vehicle / injury involved (triggers FIR requirement)</span>
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="vehicleDrivable" checked />
+                <span>Vehicle is drivable</span>
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary">Submit FNOL &amp; Run AI Workflow</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- Admin No-Code Workflow Builder Tab -->
+      <div id="workflowsTab" class="tab-panel hidden">
+        <div class="split-layout">
+          <div class="card">
+            <h2>Compile Natural-Language Workflow</h2>
+            <p class="muted">Describe your claim DAG policy in plain English. ClaimPilot compiles, validates acyclicity, and versions it.</p>
+            <form id="compileWorkflowForm" class="stack">
+              <label>
+                <span>Workflow Name</span>
+                <input type="text" id="wfName" required value="monsoon_high_value_motor" />
+              </label>
+              <label>
+                <span>Natural-Language Workflow Policy</span>
+                <textarea id="wfDescription" rows="5" required>Run bilingual intake, then run policy verification, document extraction, and evidence analysis in parallel with 3 retries. Route claims above INR 75,000 to manual review, run independent maker-checker verification, and notify customer.</textarea>
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="wfActivate" checked />
+                <span>Activate immediately</span>
+              </label>
+              <button type="submit" class="btn btn-primary">Compile &amp; Save Workflow</button>
+            </form>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2>Versioned Workflows</h2>
+              <button id="refreshWorkflowsBtn" class="btn btn-ghost">Refresh</button>
+            </div>
+            <div id="workflowsList" class="stack"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
