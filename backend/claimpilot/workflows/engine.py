@@ -111,7 +111,6 @@ class WorkflowEngine:
         self.settings = settings
         self.metrics = metrics or MetricsRegistry()
         self.storage: Any | None = None
-        self.storage: Any | None = None
 
     def simulate_spec(self, spec: WorkflowSpec, sample_context: dict[str, Any]) -> dict[str, Any]:
         """Pure branch simulation that does not touch storage, DB or agent tools."""

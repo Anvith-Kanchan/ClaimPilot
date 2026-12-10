@@ -136,29 +136,39 @@ def parse_document_fields(doc_type: str, text: str) -> dict[str, Any]:
 class HeuristicFallbackOCRProvider:
     def extract(self, *, doc_type: str, filename: str, content: bytes, mime_type: str | None = None) -> OCRResult:
         del mime_type
-        text, pages, warnings = "", 0, []
+        document_text: str = ""
+        page_count: int = 0
+        warnings: list[str] = []
         if content.startswith(b"%PDF"):
             try:
                 from pypdf import PdfReader
+
                 reader = PdfReader(io.BytesIO(content), strict=False)
-                pages = len(reader.pages)
-                text = "\n".join(page.extract_text() or "" for page in reader.pages)
+                page_count = len(reader.pages)
+                document_text = "\n".join(page.extract_text() or "" for page in reader.pages)
             except Exception as exc:
                 warnings.append(f"PDF text extraction unavailable ({type(exc).__name__}).")
-        if not text:
-            text = content.decode("utf-8", errors="ignore")
-        fields = parse_document_fields(doc_type, text)
+        if not document_text:
+            document_text = content.decode("utf-8", errors="ignore")
+        fields = parse_document_fields(doc_type, document_text)
         if doc_type == "REPAIR_ESTIMATE" and "quoted_total_inr" not in fields:
-            filename_hint = re.search(r"(?:INR|RS\.?|₹)[ _-]*([0-9][0-9,]*(?:\.\d{1,2})?)", filename, re.I)
+            filename_hint = re.search(
+                r"(?:INR|RS\\.?|₹)[ _-]*([0-9][0-9,]*(?:\\.\\d{1,2})?)",
+                filename,
+                re.I,
+            )
             if filename_hint:
                 fields["quoted_total_inr"] = _decimal_string(filename_hint.group(1))
                 warnings.append("Quoted total inferred from filename only; no itemized evidence was verified.")
-        if not text.strip():
+        if not document_text.strip():
             warnings.append("No embedded document text found; configure Tesseract or a cloud OCR endpoint.")
         return OCRResult(
-            raw_text=text[:100_000], structured_fields=fields,
-            confidence=0.58 if text.strip() else 0.15,
-            provider_name="heuristic", page_count=pages, warnings=warnings,
+            raw_text=document_text[:100_000],
+            structured_fields=fields,
+            confidence=0.58 if document_text.strip() else 0.15,
+            provider_name="heuristic",
+            page_count=page_count,
+            warnings=warnings,
         )
 
 
