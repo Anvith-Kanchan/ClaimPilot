@@ -81,7 +81,7 @@ class Settings:
         default_factory=lambda: _env(
             "CLAIMPILOT_FRONTEND_DIR",
             "FRONTEND_DIR",
-            str(Path(__file__).resolve().parents[3] / "frontend"),
+            str(Path(__file__).resolve().parents[2] / "frontend"),
         )
     )
     seed_demo_data: bool = field(

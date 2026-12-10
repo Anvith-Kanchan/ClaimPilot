@@ -1,13 +1,18 @@
-# ClaimPilot — Production-Grade Agentic Indian Motor Insurance Claims Platform
+# ClaimPilot — Indian Motor Insurance Claims Workflow Demo
 
-ClaimPilot is an end-to-end motor accident insurance claims platform built around deterministic IRDAI settlement math, parallel DAG workflow orchestration with retries and resumable recovery, independent maker-checker verification, bilingual (English / Hindi / Hinglish) customer intake & chat, and human-in-the-loop governance.
+ClaimPilot is a demonstration of a motor-claim workflow: customers submit claims and documents, automated checks produce a provisional estimate and routing recommendation, and authorized staff make the final decision. It uses sample data and simplified rules; it is not a production insurer system or a certified IRDAI calculation service.
 
 ## Key Capabilities
-- **Deterministic IRDAI Financial Engine (`backend/claimpilot/domain/irdai_rules.py`)**: All currency arithmetic uses `Decimal` with `ROUND_HALF_UP`. Enforces policy validity, comprehensive vs. third-party-only coverage, compulsory deductibles (₹1,000 for `<=1500cc`, ₹2,000 for `>1500cc`), voluntary deductibles, part-category depreciation (50% plastic/rubber, 30% fiberglass, 0% glass, vehicle-age metal slabs), Zero-Depreciation & Consumables add-ons, 18% GST, and IDV capping.
-- **No-Code Natural-Language Workflow Builder (`backend/claimpilot/workflows/compiler.py`)**: Admins compile plain-English policies into strictly validated, acyclic, versioned DAG specs with configurable thresholds, retries, parallel/sequential waves, and conditional branches.
-- **Resilient Parallel DAG Orchestrator (`backend/claimpilot/workflows/engine.py`)**: Executes independent verification steps (`policy_check`, `doc_extraction`, `evidence`) concurrently via `ThreadPoolExecutor`, retries transient failures with exponential backoff, persists step-level execution history, and supports resuming from the failed step without re-running completed nodes.
-- **Independent Maker-Checker Governance (`backend/claimpilot/agents/tools.py`)**: Independently recomputes IRDAI settlement math, checks duplicate photo SHA-256 hashes across claims, detects prompt-injection attempts, verifies threshold routing, and outputs `PASS`, `FLAG`, or `BLOCK`. AI never auto-disburses payouts; only authorized `HANDLER` (up to authority limit) or `ADMIN` users can approve or reject.
-- **Security & Idempotency (`backend/claimpilot/security/`)**: PBKDF2-SHA256 salted password hashing, HMAC-SHA256 JWTs, RBAC enforced prior to schema validation, prompt-injection sanitization, strict file magic-byte + extension validation, and `Idempotency-Key` support on claim creation.
+- **Provisional settlement calculator (`backend/claimpilot/domain/irdai_rules.py`)**: Uses decimal arithmetic and sample coverage, deductible, depreciation, GST, and IDV rules to produce an estimate for demonstration.
+- **Workflow builder (`backend/claimpilot/workflows/compiler.py`)**: Adjusts a preset DAG using a limited set of recognized plain-English phrases, validates its dependencies, and saves versioned workflows. It does not generate arbitrary workflows from unrestricted descriptions.
+- **Workflow engine (`backend/claimpilot/workflows/engine.py`)**: Runs independent steps concurrently, retries transient failures, records run history, and supports resuming completed steps.
+- **Human review and audit (`backend/claimpilot/agents/tools.py`)**: Runs deterministic policy, document-completeness, evidence-hash, and checker rules. The software provides recommendations and escalation signals; authorized staff make final claim decisions.
+- **Demo security controls (`backend/claimpilot/security/`)**: Includes password hashing, token authentication, role checks, upload validation, prompt sanitization, and idempotency support. These controls do not by themselves establish production readiness.
+
+## Demo Upload Documents
+The `sample_upload_docs/` folder contains a fictional, internally consistent upload pack for the seeded Arjun Mehta demo account. Each document is prominently marked **DEMO / NOT VALID** and must not be used as real identity, vehicle, police, insurance, or repair evidence.
+
+Upload each file using its matching document type. The repair-estimate demo recognizes the amount from its filename, `04_demo_repair_estimate_INR49560.pdf`; keep that filename intact when testing estimate extraction. The damage-photo file is a synthetic illustration, not a photograph of a real vehicle.
 
 ## Quick Start (Local)
 ```bash

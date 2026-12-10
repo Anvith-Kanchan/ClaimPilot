@@ -7,10 +7,12 @@ import mimetypes
 import time
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote
 
 from pydantic import ValidationError as PydanticValidationError
 from werkzeug.exceptions import HTTPException, MethodNotAllowed, NotFound
 from werkzeug.routing import Map, Rule
+from werkzeug.utils import secure_filename
 from werkzeug.wrappers import Request, Response
 
 from claimpilot.config import Settings
@@ -77,6 +79,11 @@ class ClaimPilotWSGIApp:
                 Rule("/api/v1/claims/<claim_id>", endpoint="claim_detail", methods=["GET"]),
                 Rule("/api/v1/claims/<claim_id>/messages", endpoint="claim_messages", methods=["POST"]),
                 Rule("/api/v1/claims/<claim_id>/documents", endpoint="claim_documents", methods=["POST"]),
+                Rule(
+                    "/api/v1/claims/<claim_id>/documents/<doc_id>",
+                    endpoint="claim_document",
+                    methods=["GET"],
+                ),
                 Rule("/api/v1/claims/<claim_id>/retry", endpoint="claim_retry", methods=["POST"]),
                 Rule("/api/v1/claims/<claim_id>/assign", endpoint="claim_assign", methods=["POST"]),
                 Rule("/api/v1/claims/<claim_id>/decision", endpoint="claim_decision", methods=["POST"]),
@@ -234,6 +241,23 @@ class ClaimPilotWSGIApp:
                 trace_id=trace_id,
             )
             return self._json_response(result, status=201, trace_id=trace_id)
+
+        if endpoint == "claim_document":
+            document, content = self.service.get_claim_document(
+                auth,
+                values["claim_id"],
+                values["doc_id"],
+            )
+            filename = document["original_filename"]
+            safe_filename = secure_filename(filename) or "document"
+            resp = Response(content, status=200, mimetype=document["mime_type"])
+            resp.headers["Content-Disposition"] = (
+                f'inline; filename="{safe_filename}"; filename*=UTF-8\'\'{quote(filename)}'
+            )
+            resp.headers["X-Trace-Id"] = trace_id
+            resp.headers["X-Content-Type-Options"] = "nosniff"
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
 
         # Handler/Admin RBAC enforced BEFORE body schema validation
         if endpoint == "claim_retry":

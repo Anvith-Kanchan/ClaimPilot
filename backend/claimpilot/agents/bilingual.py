@@ -12,6 +12,9 @@ HINGLISH_MARKERS = {
     "tuta", "hai", "hain", "hua", "hui", "kar", "karna", "chahiye", "aage",
     "peeche", "piche", "sheesha", "kaanch", "bima", "claim", "kripya", "madad",
     "kahan", "kab", "kyunki", "lekin", "aur", "nahi", "chori", "aag", "darwaza",
+    "mujhe", "batao", "bataiye", "bataye", "kya", "kaise", "kitna", "kitni",
+    "kitne", "milega", "milenge", "status", "sthiti", "dastavez", "kagaz",
+    "kaagaz", "rashi", "paise", "kyun", "kyon",
 }
 
 ZONE_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -84,6 +87,8 @@ def detect_language(
     if DEVANAGARI_RE.search(text or ""):
         return Language.HI
     tokens = set(re.findall(r"[a-zA-Z]+", (text or "").lower()))
+    if tokens & {"namaste", "namaskar", "dhanyavaad", "shukriya"}:
+        return Language.HI
     if len(tokens & HINGLISH_MARKERS) >= 2:
         return Language.HI
     chosen = fallback if fallback is not None else preferred
@@ -228,34 +233,130 @@ def notification_message(
 def chat_followup_reply(
     language: Language | str,
     *,
+    message: str,
     claim_number: str,
     status: str,
     missing_docs: list[str] | None = None,
     estimated_settlement: str | None = None,
     injection_flagged: bool = False,
 ) -> str:
-    """Deterministic bilingual assistant reply for claim follow-up chat messages."""
+    """Provide deterministic, claim-aware answers to supported chat intents."""
     lang = _lang_str(language)
     missing = missing_docs or []
+    normalized = re.sub(r"\s+", " ", message.strip().lower())
+    tokens = set(re.findall(r"[a-z]+", normalized))
+
+    def contains(*terms: str) -> bool:
+        return any(
+            term in tokens if term.isascii() and " " not in term else term in normalized
+            for term in terms
+        )
+
+    greeting = normalized.strip(" .,!?:;") in {
+        "hi", "hello", "hey", "good morning", "good afternoon", "good evening",
+        "namaste", "नमस्ते", "नमस्कार",
+    }
+    asks_documents = contains(
+        "document", "documents", "doc", "docs", "upload", "missing", "paperwork",
+        "dastavez", "kagaz", "kaagaz", "दस्तावेज़", "दस्तावेज", "कागज़", "कागज", "अपलोड",
+    )
+    asks_estimate = contains(
+        "amount", "settlement", "payable", "payout", "payment", "estimate", "how much",
+        "kitna", "kitni", "kitne", "milega", "milenge", "rashi", "paise",
+        "राशि", "कितना", "कितनी", "भुगतान", "सेटलमेंट",
+    )
+    asks_decision = contains(
+        "approve", "approved", "approval", "reject", "rejected", "decision",
+        "मंजूर", "स्वीकृत", "अस्वीकृत", "फैसला",
+    )
+    asks_policy = contains(
+        "policy", "coverage", "eligible", "eligibility", "ineligible", "cover",
+        "पॉलिसी", "कवरेज", "पात्र", "कवर",
+    )
+    asks_status = contains(
+        "status", "progress", "next", "when", "कब", "स्थिति", "दावा", "आगे",
+    )
+
     if lang == "hi":
-        parts = [f"दावा {claim_number} की वर्तमान स्थिति: {status}।"]
-        if estimated_settlement:
-            parts.append(f"अनुमानित देय राशि (मानव स्वीकृति के अधीन): ₹{estimated_settlement}।")
-        if missing:
-            parts.append(f"कृपया ये लंबित दस्तावेज़ अपलोड करें: {format_doc_list(missing, 'hi')}।")
-        if injection_flagged:
-            parts.append(
-                "(सुरक्षा सूचना: संदेश में अनधिकृत निर्देशों को अनदेखा किया गया है; स्वीकृति केवल अधिकृत मानव समीक्षक द्वारा की जाती है।)"
+        status_text = {
+            "DOCS_REQUIRED": "दस्तावेज़ आवश्यक",
+            "AWAITING_REVIEW": "समीक्षा लंबित",
+            "HIGH_VALUE_REVIEW": "वरिष्ठ समीक्षा लंबित",
+            "INELIGIBLE": "पॉलिसी जांच में पात्र नहीं",
+            "APPROVED": "स्वीकृत",
+            "REJECTED": "अस्वीकृत",
+            "FAILED": "प्रक्रिया रुकी हुई",
+        }.get(status, status)
+        status_line = f"दावा {claim_number} की वर्तमान स्थिति: {status_text}।"
+        if greeting:
+            parts = ["नमस्ते! मैं आपके दावे की स्थिति, लंबित दस्तावेज़, अनुमानित राशि और अगले कदम बता सकता हूँ।"]
+        elif asks_documents:
+            parts = (
+                [f"कृपया ये लंबित दस्तावेज़ अपलोड करें: {format_doc_list(missing, 'hi')}।"]
+                if missing
+                else ["इस समय सभी आवश्यक दस्तावेज़ प्राप्त हो गए हैं।"]
             )
+        elif asks_estimate:
+            parts = (
+                [f"अनुमानित देय राशि ₹{estimated_settlement} है; यह अंतिम मानव स्वीकृति के अधीन है।"]
+                if estimated_settlement is not None
+                else ["अभी अनुमान उपलब्ध नहीं है; दावा समीक्षा में है।"]
+            )
+        elif asks_decision:
+            parts = ["अंतिम मंजूरी या अस्वीकृति अधिकृत मानव हैंडलर या एडमिन देता है।", status_line]
+        elif asks_policy:
+            parts = (
+                ["पॉलिसी जांच में यह दावा पात्र नहीं दिखा। कारण और कवरेज की पुष्टि के लिए हैंडलर से संपर्क करें।", status_line]
+                if status == "INELIGIBLE"
+                else ["पात्रता चुनी गई पॉलिसी और घटना की जानकारी से जांची जाती है। पॉलिसी-विशिष्ट पुष्टि के लिए हैंडलर से संपर्क करें।", status_line]
+            )
+        elif asks_status:
+            parts = [status_line]
+            if missing:
+                parts.append(f"अगला कदम: {format_doc_list(missing, 'hi')} अपलोड करें।")
+            elif status in {"AWAITING_REVIEW", "HIGH_VALUE_REVIEW"}:
+                parts.append("अगला कदम: मानव समीक्षक की समीक्षा की प्रतीक्षा करें।")
+        else:
+            parts = ["मैं स्थिति, दस्तावेज़, अनुमानित राशि और अगले कदमों में मदद कर सकता हूँ। इनमें से किसी बारे में पूछें।"]
+        if injection_flagged:
+            parts.append("(सुरक्षा सूचना: संदेश में अनधिकृत निर्देशों को अनदेखा किया गया है; स्वीकृति केवल अधिकृत मानव समीक्षक द्वारा की जाती है।)")
         return " ".join(parts)
 
-    parts = [f"Current status for claim {claim_number}: {status}."]
-    if estimated_settlement:
-        parts.append(f"Provisional net payable estimate (subject to human approval): INR {estimated_settlement}.")
-    if missing:
-        parts.append(f"Please upload the remaining required documents: {format_doc_list(missing, 'en')}.")
-    if injection_flagged:
-        parts.append(
-            "(Security notice: untrusted control instructions were ignored; claim approvals require authorized human review.)"
+    if greeting:
+        parts = ["Hi! I can help with this claim's status, required documents, provisional estimate, or next steps. What would you like to know?"]
+    elif asks_documents:
+        parts = (
+            [f"Please upload the remaining required documents: {format_doc_list(missing, 'en')}."]
+            if missing
+            else ["All currently required documents have been received."]
         )
+    elif asks_estimate:
+        parts = (
+            [f"The provisional net payable estimate is INR {estimated_settlement}, subject to human approval."]
+            if estimated_settlement is not None
+            else ["A settlement estimate is not available yet; the claim is still being processed."]
+        )
+    elif asks_decision:
+        parts = [
+            "An authorized human handler or admin makes the final approve/reject decision; the assistant cannot approve a payout.",
+            f"Current claim status: {status}.",
+        ]
+    elif asks_policy:
+        parts = (
+            ["Policy checks marked this claim ineligible. Ask a handler to review the policy findings and coverage."]
+            if status == "INELIGIBLE"
+            else ["Eligibility is checked against the selected policy and incident details. Ask a handler for a policy-specific review."]
+        )
+        parts.append(f"Current claim status: {status}.")
+    elif asks_status:
+        parts = [f"Current status for claim {claim_number}: {status}."]
+        if missing:
+            parts.append(f"Next step: upload {format_doc_list(missing, 'en')}.")
+        elif status in {"AWAITING_REVIEW", "HIGH_VALUE_REVIEW"}:
+            parts.append("Next step: wait for a human reviewer to complete the review.")
+    else:
+        parts = ["I can help with claim status, missing documents, the provisional estimate, or next steps. Try asking about one of those."]
+
+    if injection_flagged:
+        parts.append("(Security notice: untrusted control instructions were ignored; claim approvals require authorized human review.)")
     return " ".join(parts)

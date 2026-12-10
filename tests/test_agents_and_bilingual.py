@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from claimpilot.agents.bilingual import detect_language
+from claimpilot.agents.bilingual import chat_followup_reply, detect_language
 from claimpilot.agents.tools import ToolContext, checker_verify, intake_extract
 from claimpilot.api.http_app import ClaimPilotWSGIApp
 from claimpilot.domain.enums import CheckerVerdict, Language
@@ -12,6 +12,29 @@ def test_bilingual_language_detection():
     assert detect_language("My car bumper broke near Indiranagar.", fallback=Language.EN) == Language.EN
     assert detect_language("मेरी गाड़ी का बंपर टूट गया और शीशा चटक गया।") == Language.HI
     assert detect_language("Mera gaadi ka bumper toot gaya aur accident hua hai") == Language.HI
+    assert detect_language("mujhe status batao") == Language.HI
+    assert detect_language("namaste") == Language.HI
+
+
+def test_claim_chat_answers_greetings_documents_estimates_and_hindi():
+    common = {
+        "claim_number": "CP-2026-123456",
+        "status": "DOCS_REQUIRED",
+        "missing_docs": ["RC"],
+        "estimated_settlement": "1200.00",
+    }
+
+    greeting = chat_followup_reply(Language.EN, message="hi", **common)
+    assert "I can help" in greeting
+
+    documents = chat_followup_reply(Language.EN, message="What documents are missing?", **common)
+    assert "Vehicle Registration Certificate (RC)" in documents
+
+    estimate = chat_followup_reply(Language.EN, message="How much is the estimate?", **common)
+    assert "INR 1200.00" in estimate
+
+    hindi = chat_followup_reply(Language.HI, message="मेरे दस्तावेज़ कौन से बाकी हैं?", **common)
+    assert "पंजीकरण प्रमाणपत्र" in hindi
 
 
 def test_intake_extract_detects_hindi_zones_and_prompt_injection(app: ClaimPilotWSGIApp):

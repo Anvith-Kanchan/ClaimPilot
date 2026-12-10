@@ -8,11 +8,72 @@
       password: "Password",
       sign_in_btn: "Sign In",
       quick_demo: "Quick Demo Accounts",
+      demo_customer: "File and track your own claim.",
+      demo_customer_hi: "Customer flow in Hindi.",
+      demo_handler: "Review claims and record decisions.",
+      demo_admin: "Handle escalations and manage workflows.",
+      dark_mode: "Dark mode",
+      light_mode: "Light mode",
+      switch_to_dark_mode: "Switch to dark mode",
+      switch_to_light_mode: "Switch to light mode",
       tab_claims: "Claims",
       tab_new_claim: "File FNOL Claim",
       tab_workflows: "No-Code Workflows",
       claims_queue: "Claims",
       file_claim_title: "File Motor Accident Claim (FNOL)",
+      tab_my_claims: "My claims",
+      tab_claims_queue: "Claims queue",
+      tab_file_claim: "File a claim",
+      tab_view_workflows: "View workflows",
+      tab_manage_workflows: "Manage workflows",
+      no_customer_claims: "No claims yet. Start by filing your first claim.",
+      no_staff_claims: "No claims are awaiting review. New customer claims will appear here.",
+      empty_customer_claim: "Select one of your claims to check its status, estimate, and document requests.",
+      empty_staff_claim: "Select a claim to review its documents, workflow checks, and settlement.",
+      workflow_read_only: "Workflows are view-only for handlers. An admin creates and activates workflow versions.",
+      incident_location_hint: "Enter the accident location (at least 2 characters).",
+      incident_description_hint: "Describe what happened and the damage (at least 10 characters).",
+      incident_location_validation: "Enter a location with at least 2 non-space characters.",
+      incident_description_validation: "Describe the incident using at least 10 non-space characters.",
+      chat_hint: "Ask about claim status, missing documents, the estimated amount, or next steps. Replies follow the selected language; Hindi-script messages are detected automatically.",
+      role_guides: {
+        CUSTOMER: {
+          label: "CUSTOMER FLOW",
+          title: "Your claim, step by step",
+          intro: "You provide the claim details and documents, then follow progress and requests for more information.",
+          steps: [
+            "File a claim using the policy for the damaged vehicle.",
+            "Upload requested documents: RC, driving license, damage photos, and an FIR when required.",
+            "Track the review and reply to follow-up messages. A human reviewer makes the final decision.",
+          ],
+          primary: "File a claim",
+          secondary: "View my claims",
+        },
+        HANDLER: {
+          label: "CLAIMS HANDLER FLOW",
+          title: "Review claims and record decisions",
+          intro: "Your job is to check the evidence and record an auditable decision, not to change workflow rules.",
+          steps: [
+            "Open a claim from the queue and review its documents, settlement estimate, and checker findings.",
+            "If processing failed or documents changed, use Retry / Resume Workflow.",
+            "Approve or reject with a reason. Escalate high-value or checker-BLOCK cases to an admin.",
+          ],
+          primary: "Open claims queue",
+          secondary: "View workflows",
+        },
+        ADMIN: {
+          label: "ADMIN FLOW",
+          title: "Handle escalations and workflow governance",
+          intro: "You handle decisions outside handler authority and maintain the rules that drive claim processing.",
+          steps: [
+            "Review escalated claims, including high-value cases and checker-BLOCK findings.",
+            "Record a reason for decisions. Override a checker BLOCK only when justified.",
+            "Create and activate versioned workflows. Handlers can view workflows but cannot change them.",
+          ],
+          primary: "Open claims queue",
+          secondary: "Manage workflows",
+        },
+      },
     },
     hi: {
       subtitle: "एजेंटिक भारतीय मोटर बीमा क्लेम और गवर्नेंस प्लेटफ़ॉर्म",
@@ -22,11 +83,72 @@
       password: "पासवर्ड",
       sign_in_btn: "साइन इन करें",
       quick_demo: "डेमो खाते",
+      demo_customer: "अपना दावा दर्ज करें और उसकी स्थिति देखें।",
+      demo_customer_hi: "हिंदी में ग्राहक का दावा प्रवाह।",
+      demo_handler: "दावों की समीक्षा करें और निर्णय दर्ज करें।",
+      demo_admin: "एस्केलेशन संभालें और वर्कफ़्लो प्रबंधित करें।",
+      dark_mode: "डार्क मोड",
+      light_mode: "लाइट मोड",
+      switch_to_dark_mode: "डार्क मोड पर जाएं",
+      switch_to_light_mode: "लाइट मोड पर जाएं",
       tab_claims: "दावे (Claims)",
       tab_new_claim: "नया दावा दर्ज करें (FNOL)",
       tab_workflows: "नो-कोड वर्कफ़्लो",
       claims_queue: "दावे",
       file_claim_title: "मोटर दुर्घटना दावा दर्ज करें (FNOL)",
+      tab_my_claims: "मेरे दावे",
+      tab_claims_queue: "दावों की कतार",
+      tab_file_claim: "दावा दर्ज करें",
+      tab_view_workflows: "वर्कफ़्लो देखें",
+      tab_manage_workflows: "वर्कफ़्लो प्रबंधित करें",
+      no_customer_claims: "अभी कोई दावा नहीं है। पहला दावा दर्ज करें।",
+      no_staff_claims: "समीक्षा के लिए कोई दावा नहीं है। नए ग्राहक दावे यहां दिखेंगे।",
+      empty_customer_claim: "स्थिति, अनुमान और मांगे गए दस्तावेज़ देखने के लिए अपना दावा चुनें।",
+      empty_staff_claim: "दस्तावेज़, वर्कफ़्लो जांच और सेटलमेंट देखने के लिए दावा चुनें।",
+      workflow_read_only: "हैंडलर वर्कफ़्लो केवल देख सकते हैं। एडमिन वर्कफ़्लो संस्करण बनाते और सक्रिय करते हैं।",
+      incident_location_hint: "दुर्घटना का स्थान दर्ज करें (कम से कम 2 अक्षर)।",
+      incident_description_hint: "घटना और क्षति का वर्णन करें (कम से कम 10 अक्षर)।",
+      incident_location_validation: "कम से कम 2 गैर-रिक्त अक्षरों वाला स्थान दर्ज करें।",
+      incident_description_validation: "घटना का वर्णन कम से कम 10 गैर-रिक्त अक्षरों में करें।",
+      chat_hint: "दावे की स्थिति, लंबित दस्तावेज़, अनुमानित राशि या अगले कदम पूछें। जवाब चुनी गई भाषा में होगा; हिंदी लिपि का संदेश अपने आप पहचाना जाता है।",
+      role_guides: {
+        CUSTOMER: {
+          label: "ग्राहक का दावा प्रवाह",
+          title: "आपका दावा, चरण-दर-चरण",
+          intro: "दावे की जानकारी और दस्तावेज़ दें, फिर स्थिति और अतिरिक्त जानकारी के अनुरोध देखें।",
+          steps: [
+            "क्षतिग्रस्त वाहन की पॉलिसी चुनकर दावा दर्ज करें।",
+            "मांगे गए दस्तावेज़ अपलोड करें: RC, ड्राइविंग लाइसेंस, क्षति की तस्वीरें और जरूरत होने पर FIR।",
+            "समीक्षा की स्थिति देखें और आगे की जानकारी के अनुरोधों का जवाब दें। अंतिम निर्णय मानव समीक्षक करता है।",
+          ],
+          primary: "दावा दर्ज करें",
+          secondary: "मेरे दावे देखें",
+        },
+        HANDLER: {
+          label: "क्लेम हैंडलर प्रवाह",
+          title: "दावों की समीक्षा करें और निर्णय दर्ज करें",
+          intro: "आपका काम साक्ष्यों की जांच और ऑडिट योग्य निर्णय दर्ज करना है, वर्कफ़्लो नियम बदलना नहीं।",
+          steps: [
+            "कतार से दावा खोलें और दस्तावेज़, सेटलमेंट अनुमान तथा चेकर निष्कर्ष जांचें।",
+            "प्रक्रिया विफल हो या दस्तावेज़ बदलें तो Retry / Resume Workflow चुनें।",
+            "कारण सहित मंजूर या अस्वीकार करें। अधिक राशि या checker-BLOCK मामले एडमिन को भेजें।",
+          ],
+          primary: "दावों की कतार खोलें",
+          secondary: "वर्कफ़्लो देखें",
+        },
+        ADMIN: {
+          label: "एडमिन प्रवाह",
+          title: "एस्केलेशन और वर्कफ़्लो नियंत्रण",
+          intro: "आप हैंडलर की सीमा से बाहर के निर्णय और दावा प्रक्रिया के नियम संभालते हैं।",
+          steps: [
+            "एस्केलेट किए गए दावे, अधिक राशि वाले मामले और checker-BLOCK निष्कर्ष जांचें।",
+            "हर निर्णय का कारण दर्ज करें। checker BLOCK को केवल उचित कारण होने पर ही ओवरराइड करें।",
+            "संस्करणित वर्कफ़्लो बनाएं और सक्रिय करें। हैंडलर उन्हें देख सकते हैं, बदल नहीं सकते।",
+          ],
+          primary: "दावों की कतार खोलें",
+          secondary: "वर्कफ़्लो प्रबंधित करें",
+        },
+      },
     },
   };
 
@@ -34,11 +156,23 @@
     token: localStorage.getItem("cp_token") || null,
     user: null,
     lang: localStorage.getItem("cp_lang") || "en",
+    theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light",
     claims: [],
     selectedClaimId: null,
+    documentPreviewUrl: null,
   };
 
   const $ = (id) => document.getElementById(id);
+
+  function applyTheme() {
+    const isDark = state.theme === "dark";
+    const dict = I18N[state.lang] || I18N.en;
+    const toggle = $("themeToggle");
+    document.documentElement.dataset.theme = state.theme;
+    toggle.textContent = isDark ? dict.light_mode : dict.dark_mode;
+    toggle.setAttribute("aria-label", isDark ? dict.switch_to_light_mode : dict.switch_to_dark_mode);
+    toggle.setAttribute("aria-pressed", String(isDark));
+  }
 
   function showToast(msg, isError = false) {
     const el = $("globalToast");
@@ -55,6 +189,8 @@
       const key = el.getAttribute("data-i18n");
       if (dict[key]) el.textContent = dict[key];
     });
+    applyTheme();
+    if (state.user) renderRoleUI();
   }
 
   async function api(path, options = {}) {
@@ -80,11 +216,60 @@
     $("userBadge").classList.remove("hidden");
     $("userName").textContent = user.full_name;
     $("userRole").textContent = user.role;
-    $("tabWorkflows").classList.toggle("hidden", user.role !== "ADMIN" && user.role !== "HANDLER");
+    renderRoleUI();
+    showTab("claimsTab");
     $("incidentDate").value = new Date().toISOString().slice(0, 10);
     loadPolicies();
     loadClaims();
     if (user.role === "ADMIN" || user.role === "HANDLER") loadWorkflows();
+  }
+
+  function renderRoleUI() {
+    if (!state.user) {
+      $("roleGuide").classList.add("hidden");
+      return;
+    }
+
+    const dict = I18N[state.lang] || I18N.en;
+    const role = state.user.role;
+    const guide = dict.role_guides[role];
+    const isCustomer = role === "CUSTOMER";
+    const isHandler = role === "HANDLER";
+    const isAdmin = role === "ADMIN";
+
+    $("roleGuide").classList.remove("hidden");
+    $("roleGuideLabel").textContent = guide.label;
+    $("roleGuideTitle").textContent = guide.title;
+    $("roleGuideIntro").textContent = guide.intro;
+    $("roleGuideSteps").innerHTML = "";
+    guide.steps.forEach((step) => {
+      const item = document.createElement("li");
+      item.textContent = step;
+      $("roleGuideSteps").appendChild(item);
+    });
+
+    $("roleGuidePrimaryAction").textContent = guide.primary;
+    $("roleGuidePrimaryAction").dataset.tab = isCustomer ? "newClaimTab" : "claimsTab";
+    $("roleGuideSecondaryAction").textContent = guide.secondary;
+    $("roleGuideSecondaryAction").dataset.tab = isCustomer ? "claimsTab" : "workflowsTab";
+    $("tabClaims").textContent = isCustomer ? dict.tab_my_claims : dict.tab_claims_queue;
+    $("claimsHeading").textContent = isCustomer ? dict.tab_my_claims : dict.tab_claims_queue;
+    $("tabNewClaim").textContent = dict.tab_file_claim;
+    $("tabWorkflows").textContent = isAdmin ? dict.tab_manage_workflows : dict.tab_view_workflows;
+    $("tabNewClaim").classList.toggle("hidden", !isCustomer);
+    $("tabWorkflows").classList.toggle("hidden", isCustomer);
+    $("workflowBuilderPanel").classList.toggle("hidden", !isAdmin);
+    $("workflowReadOnlyNotice").classList.toggle("hidden", !isHandler);
+    $("workflowReadOnlyNotice").textContent = dict.workflow_read_only;
+    $("workflowLayout").classList.toggle("read-only", isHandler);
+    $("claimEmptyState").textContent = isCustomer ? dict.empty_customer_claim : dict.empty_staff_claim;
+  }
+
+  function showTab(tabId) {
+    const tab = document.querySelector(`#mainTabs .tab[data-tab="${tabId}"]`);
+    if (!tab || tab.classList.contains("hidden")) return;
+    document.querySelectorAll("#mainTabs .tab").forEach((item) => item.classList.toggle("active", item === tab));
+    document.querySelectorAll(".tab-panel").forEach((panel) => panel.classList.toggle("hidden", panel.id !== tabId));
   }
 
   function logout() {
@@ -120,7 +305,13 @@
       const list = $("claimsList");
       list.innerHTML = "";
       if (!state.claims.length) {
-        list.innerHTML = `<p class="muted">No claims filed yet. Switch to "File FNOL Claim" to submit one.</p>`;
+        const dict = I18N[state.lang] || I18N.en;
+        const emptyMessage = state.user?.role === "CUSTOMER" ? dict.no_customer_claims : dict.no_staff_claims;
+        list.textContent = "";
+        const emptyState = document.createElement("p");
+        emptyState.className = "muted";
+        emptyState.textContent = emptyMessage;
+        list.appendChild(emptyState);
         return;
       }
       state.claims.forEach((c) => {
@@ -162,7 +353,7 @@
   }
 
   function renderClaimDetail(bundle) {
-    const { claim, policy, messages, documents, workflow_runs, audit_events } = bundle;
+    const { claim, policy, messages, documents, audit_events } = bundle;
     $("claimEmptyState").classList.add("hidden");
     $("claimDetailContent").classList.remove("hidden");
     $("detailClaimNumber").textContent = claim.claim_number;
@@ -211,34 +402,84 @@
     const missing = claim.missing_docs || [];
     $("missingDocsNotice").textContent = missing.length ? `Missing required documents: ${missing.join(", ")}` : "All required documents received.";
     $("documentsList").innerHTML = (documents || []).length
-      ? documents.map((d) => `<li><span><strong>${d.doc_type}</strong> — ${d.original_filename}</span><span class="muted">${(d.size_bytes / 1024).toFixed(1)} KB</span></li>`).join("")
+      ? documents.map((d) => {
+        const canPreview = (d.mime_type || "").startsWith("image/");
+        return `
+          <li>
+            <span><strong>${escapeHtml(d.doc_type)}</strong> — ${escapeHtml(d.original_filename)} <span class="muted">(${(d.size_bytes / 1024).toFixed(1)} KB)</span></span>
+            <div class="doc-actions">
+              ${canPreview ? `<button type="button" class="btn btn-outline view-document" data-document-id="${escapeHtml(d.id)}" data-filename="${escapeHtml(d.original_filename)}">View</button>` : ""}
+              <button type="button" class="btn btn-outline download-document" data-document-id="${escapeHtml(d.id)}" data-filename="${escapeHtml(d.original_filename)}">Download</button>
+            </div>
+          </li>
+        `;
+      }).join("")
       : `<li class="muted">No documents uploaded yet.</li>`;
+    $("documentsList").querySelectorAll(".view-document").forEach((button) => {
+      button.onclick = () => previewDocument(button.dataset.documentId, button.dataset.filename);
+    });
+    $("documentsList").querySelectorAll(".download-document").forEach((button) => {
+      button.onclick = () => downloadDocument(button.dataset.documentId, button.dataset.filename);
+    });
 
     // Chat
     const chatBox = $("chatMessages");
     chatBox.innerHTML = (messages || []).map((m) => `<div class="msg msg-${m.sender_role}"><strong>${m.sender_role}</strong> (${m.language})<br/>${escapeHtml(m.content)}</div>`).join("");
     chatBox.scrollTop = chatBox.scrollHeight;
 
-    // Workflow Runs
-    const runsBox = $("workflowRunsBox");
-    runsBox.innerHTML = (workflow_runs || []).map((r) => {
-      const steps = (r.steps || []).map((s) => `
-        <div class="dag-step">
-          <span><strong>${s.step_id}</strong> (${s.tool_name}) • attempts: ${s.attempt_count}</span>
-          <span class="pill pill-${s.status}">${s.status}</span>
-        </div>
-      `).join("");
-      return `<div style="margin-bottom:10px;"><div><strong>Run ${r.id}</strong> <span class="pill pill-${r.status}">${r.status}</span></div>${steps}</div>`;
-    }).join("") || `<span class="muted">No runs recorded.</span>`;
-
     // Audit Log
     $("auditLogBox").innerHTML = (audit_events || []).map((a) => `
-      <div><code>${a.created_at}</code> <strong>${a.event_type}</strong> (${a.actor_role})</div>
+      <div class="audit-event">
+        <div><code>${escapeHtml(a.created_at)}</code> <strong>${escapeHtml(a.event_type)}</strong> (${escapeHtml(a.actor_role)})</div>
+        ${a.payload?.reason ? `<p class="audit-reason"><strong>Review comment:</strong> ${escapeHtml(a.payload.reason)}</p>` : ""}
+      </div>
     `).join("");
   }
 
   function escapeHtml(str) {
     return String(str).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  async function fetchDocumentFile(documentId) {
+    const response = await fetch(
+      `/api/v1/claims/${encodeURIComponent(state.selectedClaimId)}/documents/${encodeURIComponent(documentId)}`,
+      { headers: { Authorization: `Bearer ${state.token}` } },
+    );
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data?.error?.message || `Unable to retrieve document (${response.status})`);
+    }
+    return response.blob();
+  }
+
+  async function previewDocument(documentId, filename) {
+    if (!state.selectedClaimId || !state.token) return;
+    try {
+      const blob = await fetchDocumentFile(documentId);
+      if (state.documentPreviewUrl) URL.revokeObjectURL(state.documentPreviewUrl);
+      state.documentPreviewUrl = URL.createObjectURL(blob);
+      $("documentViewerTitle").textContent = filename;
+      $("documentViewerFrame").src = state.documentPreviewUrl;
+      $("documentViewer").showModal();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function downloadDocument(documentId, filename) {
+    if (!state.selectedClaimId || !state.token) return;
+    try {
+      const url = URL.createObjectURL(await fetchDocumentFile(documentId));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) {
+      showToast(err.message, true);
+    }
   }
 
   async function loadWorkflows() {
@@ -280,7 +521,19 @@
     applyLang();
   };
 
+  $("themeToggle").onclick = () => {
+    state.theme = state.theme === "dark" ? "light" : "dark";
+    localStorage.setItem("cp_theme", state.theme);
+    applyTheme();
+  };
+
   $("logoutBtn").onclick = logout;
+  $("closeDocumentViewer").onclick = () => $("documentViewer").close();
+  $("documentViewer").addEventListener("close", () => {
+    $("documentViewerFrame").src = "about:blank";
+    if (state.documentPreviewUrl) URL.revokeObjectURL(state.documentPreviewUrl);
+    state.documentPreviewUrl = null;
+  });
 
   document.querySelectorAll(".demo-login").forEach((btn) => {
     btn.onclick = () => {
@@ -308,19 +561,31 @@
   };
 
   document.querySelectorAll("#mainTabs .tab").forEach((tab) => {
-    tab.onclick = () => {
-      document.querySelectorAll("#mainTabs .tab").forEach((t) => t.classList.remove("active"));
-      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
-      tab.classList.add("active");
-      $(tab.dataset.tab).classList.remove("hidden");
-    };
+    tab.onclick = () => showTab(tab.dataset.tab);
   });
 
+  $("roleGuidePrimaryAction").onclick = (e) => showTab(e.currentTarget.dataset.tab);
+  $("roleGuideSecondaryAction").onclick = (e) => showTab(e.currentTarget.dataset.tab);
   $("refreshClaimsBtn").onclick = loadClaims;
   $("refreshWorkflowsBtn").onclick = loadWorkflows;
 
   $("newClaimForm").onsubmit = async (e) => {
     e.preventDefault();
+    const dict = I18N[state.lang] || I18N.en;
+    const locationInput = $("incidentLocation");
+    const descriptionInput = $("incidentDescription");
+    const location = locationInput.value.trim();
+    const description = descriptionInput.value.trim();
+    if (Array.from(location).length < 2) {
+      locationInput.setCustomValidity(dict.incident_location_validation);
+      locationInput.reportValidity();
+      return;
+    }
+    if (Array.from(description).length < 10) {
+      descriptionInput.setCustomValidity(dict.incident_description_validation);
+      descriptionInput.reportValidity();
+      return;
+    }
     try {
       const bundle = await api("/api/v1/claims", {
         method: "POST",
@@ -328,8 +593,8 @@
         json: {
           policy_id: $("policySelect").value,
           incident_date: $("incidentDate").value,
-          incident_location: $("incidentLocation").value,
-          incident_description: $("incidentDescription").value,
+          incident_location: location,
+          incident_description: description,
           third_party_involved: $("thirdPartyInvolved").checked,
           drivable: $("vehicleDrivable").checked,
           language: state.lang,
@@ -344,6 +609,9 @@
       showToast(err.message, true);
     }
   };
+
+  $("incidentLocation").addEventListener("input", (e) => e.currentTarget.setCustomValidity(""));
+  $("incidentDescription").addEventListener("input", (e) => e.currentTarget.setCustomValidity(""));
 
   $("uploadDocForm").onsubmit = async (e) => {
     e.preventDefault();

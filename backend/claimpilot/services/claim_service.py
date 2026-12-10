@@ -233,8 +233,10 @@ class ClaimPilotService:
             "claim": claim,
             "policy": policy,
             "messages": self.repo.list_messages(claim_id),
-            "documents": self.repo.list_documents(claim_id),
-            "workflow_runs": self.repo.list_workflow_runs(claim_id),
+            "documents": [
+                {key: value for key, value in document.items() if key != "storage_key"}
+                for document in self.repo.list_documents(claim_id)
+            ],
             "audit_events": self.repo.list_audit_events(claim_id),
             "notifications": self.repo.list_notifications(claim_id=claim_id),
         }
@@ -352,6 +354,28 @@ class ClaimPilotService:
         self._assert_claim_access(auth, claim)
         return self._build_claim_bundle(claim_id)
 
+    def get_claim_document(
+        self,
+        auth: AuthContext,
+        claim_id: str,
+        doc_id: str,
+    ) -> tuple[dict[str, Any], bytes]:
+        claim = self.repo.get_claim(claim_id)
+        if not claim:
+            raise NotFoundError(f"Claim '{claim_id}' not found.")
+        self._assert_claim_access(auth, claim)
+
+        document = self.repo.get_document(doc_id)
+        if not document or document["claim_id"] != claim_id:
+            raise NotFoundError(f"Document '{doc_id}' not found for this claim.")
+        if not self.storage.exists(document["storage_key"]):
+            raise NotFoundError("The uploaded document file is no longer available.")
+        try:
+            content = self.storage.get_bytes(document["storage_key"])
+        except FileNotFoundError as exc:
+            raise NotFoundError("The uploaded document file is no longer available.") from exc
+        return document, content
+
     def post_chat_message(
         self,
         auth: AuthContext,
@@ -391,6 +415,7 @@ class ClaimPilotService:
 
         reply_text = chat_followup_reply(
             lang,
+            message=san.cleaned_text,
             claim_number=claim["claim_number"],
             status=claim["status"],
             missing_docs=claim.get("missing_docs") or [],
@@ -487,7 +512,8 @@ class ClaimPilotService:
 
         self.metrics.inc("documents.uploaded")
         refreshed_doc = self.repo.get_document(doc["id"])
-        return {"document": refreshed_doc, **self._build_claim_bundle(claim_id)}
+        safe_document = {key: value for key, value in refreshed_doc.items() if key != "storage_key"}
+        return {"document": safe_document, **self._build_claim_bundle(claim_id)}
 
     def retry_claim_workflow(
         self,
@@ -582,11 +608,39 @@ class ClaimPilotService:
         if req.decision == "APPROVE":
             if verdict == CheckerVerdict.BLOCK.value:
                 if auth.role != UserRole.ADMIN or not req.override_checker_block:
+                    if auth.role == UserRole.HANDLER:
+                        self.repo.append_audit(
+                            claim_id=claim_id,
+                            actor_id=auth.user_id,
+                            actor_role=auth.role.value,
+                            event_type="CLAIM_DECISION_ESCALATED",
+                            payload={
+                                "decision": req.decision,
+                                "reason": req.reason,
+                                "required_role": UserRole.ADMIN.value,
+                                "checker_verdict": verdict,
+                            },
+                            trace_id=trace_id,
+                        )
                     raise HumanApprovalRequiredError(
                         "Checker verdict is BLOCK. Only an ADMIN with override_checker_block=true may approve.",
                         details={"checker_verdict": verdict, "findings": checker.get("findings", [])},
                     )
             if auth.role == UserRole.HANDLER and est_amount > self.settings.handler_approval_limit_inr:
+                self.repo.append_audit(
+                    claim_id=claim_id,
+                    actor_id=auth.user_id,
+                    actor_role=auth.role.value,
+                    event_type="CLAIM_DECISION_ESCALATED",
+                    payload={
+                        "decision": req.decision,
+                        "reason": req.reason,
+                        "required_role": UserRole.ADMIN.value,
+                        "estimated_settlement": str(est_amount),
+                        "handler_limit": str(self.settings.handler_approval_limit_inr),
+                    },
+                    trace_id=trace_id,
+                )
                 raise HumanApprovalRequiredError(
                     f"Estimated settlement INR {est_amount} exceeds handler approval authority "
                     f"(INR {self.settings.handler_approval_limit_inr}). Senior ADMIN approval required.",

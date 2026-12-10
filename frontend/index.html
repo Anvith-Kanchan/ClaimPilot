@@ -4,6 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ClaimPilot — Indian Motor Insurance Claims Platform</title>
+  <script>
+    (() => {
+      const savedTheme = localStorage.getItem("cp_theme");
+      const systemPrefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.dataset.theme =
+        savedTheme === "light" || savedTheme === "dark" ? savedTheme : systemPrefersDark ? "dark" : "light";
+    })();
+  </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -16,6 +24,7 @@
       </div>
     </div>
     <div class="topbar-actions">
+      <button id="themeToggle" class="btn btn-ghost" type="button" aria-label="Switch to dark mode" aria-pressed="false">Dark mode</button>
       <select id="langToggle" aria-label="Language selector">
         <option value="en">English</option>
         <option value="hi">हिंदी (Hindi)</option>
@@ -52,16 +61,16 @@
         <h3 data-i18n="quick_demo">Quick Demo Accounts</h3>
         <div class="grid-3">
           <button type="button" class="btn btn-outline demo-login" data-email="arjun.mehta@example.in" data-pass="Customer@123">
-            <strong>Customer (EN)</strong><span>Arjun Mehta</span>
+            <strong>Customer (EN)</strong><span>Arjun Mehta</span><small class="demo-description" data-i18n="demo_customer">File and track your own claim.</small>
           </button>
           <button type="button" class="btn btn-outline demo-login" data-email="meera.iyer@example.in" data-pass="Customer@123">
-            <strong>Customer (HI)</strong><span>Meera Iyer</span>
+            <strong>Customer (HI)</strong><span>Meera Iyer</span><small class="demo-description" data-i18n="demo_customer_hi">Customer flow in Hindi.</small>
           </button>
           <button type="button" class="btn btn-outline demo-login" data-email="priya.sharma@claimpilot.in" data-pass="Handler@123">
-            <strong>Handler</strong><span>Priya Sharma</span>
+            <strong>Handler</strong><span>Priya Sharma</span><small class="demo-description" data-i18n="demo_handler">Review claims and record decisions.</small>
           </button>
           <button type="button" class="btn btn-outline demo-login" data-email="vikram.rao@claimpilot.in" data-pass="Admin@123">
-            <strong>Admin</strong><span>Vikram Rao</span>
+            <strong>Admin</strong><span>Vikram Rao</span><small class="demo-description" data-i18n="demo_admin">Handle escalations and manage workflows.</small>
           </button>
         </div>
       </div>
@@ -69,8 +78,23 @@
 
     <!-- Main App Shell -->
     <section id="appSection" class="hidden">
+      <section id="roleGuide" class="role-guide card hidden" aria-live="polite" aria-labelledby="roleGuideTitle">
+        <div class="role-guide-header">
+          <div>
+            <p id="roleGuideLabel" class="role-guide-label"></p>
+            <h2 id="roleGuideTitle"></h2>
+            <p id="roleGuideIntro" class="muted role-guide-intro"></p>
+          </div>
+          <div class="role-guide-actions">
+            <button id="roleGuidePrimaryAction" class="btn btn-primary" type="button"></button>
+            <button id="roleGuideSecondaryAction" class="btn btn-outline" type="button"></button>
+          </div>
+        </div>
+        <ol id="roleGuideSteps" class="role-steps"></ol>
+      </section>
+
       <nav class="tabs" id="mainTabs">
-        <button class="tab active" data-tab="claimsTab" data-i18n="tab_claims">Claims</button>
+        <button class="tab active" id="tabClaims" data-tab="claimsTab" data-i18n="tab_claims">Claims</button>
         <button class="tab" data-tab="newClaimTab" id="tabNewClaim" data-i18n="tab_new_claim">File FNOL Claim</button>
         <button class="tab hidden" data-tab="workflowsTab" id="tabWorkflows" data-i18n="tab_workflows">No-Code Workflows</button>
       </nav>
@@ -82,14 +106,14 @@
         <div class="split-layout">
           <div class="card">
             <div class="card-header">
-              <h2 data-i18n="claims_queue">Claims</h2>
+              <h2 id="claimsHeading" data-i18n="claims_queue">Claims</h2>
               <button id="refreshClaimsBtn" class="btn btn-ghost">Refresh</button>
             </div>
             <div id="claimsList" class="list"></div>
           </div>
 
           <div class="card" id="claimDetailPanel">
-            <div id="claimEmptyState" class="muted">Select a claim to view settlement math, DAG execution, documents, and chat.</div>
+            <div id="claimEmptyState" class="muted">Select a claim to view settlement details, documents, and chat.</div>
             <div id="claimDetailContent" class="hidden stack">
               <div class="detail-header">
                 <div>
@@ -151,17 +175,12 @@
               <!-- Bilingual Chat -->
               <div class="subcard">
                 <h3>Bilingual Claim Assistant Chat (EN / हिंदी)</h3>
+                <p class="muted chat-hint" data-i18n="chat_hint">Ask about claim status, missing documents, the estimated amount, or next steps. Replies follow the selected language; Hindi-script messages are detected automatically.</p>
                 <div id="chatMessages" class="chat-box"></div>
                 <form id="chatForm" class="inline-form">
-                  <input type="text" id="chatInput" required placeholder="Ask about status, missing docs, or write in Hindi/Hinglish..." />
+                  <input type="text" id="chatInput" required placeholder="e.g. What documents are missing? / मेरे दस्तावेज़ कौन से बाकी हैं?" />
                   <button type="submit" class="btn btn-primary">Send</button>
                 </form>
-              </div>
-
-              <!-- DAG Execution Timeline -->
-              <div class="subcard">
-                <h3>Workflow DAG Runs &amp; Step Retries</h3>
-                <div id="workflowRunsBox"></div>
               </div>
 
               <!-- Audit Log -->
@@ -191,11 +210,13 @@
             </div>
             <label>
               <span>Incident Location</span>
-              <input type="text" id="incidentLocation" required placeholder="ORR Bellandur, Bengaluru, Karnataka" />
+              <input type="text" id="incidentLocation" required minlength="2" maxlength="240" aria-describedby="incidentLocationHint" placeholder="ORR Bellandur, Bengaluru, Karnataka" />
+              <small id="incidentLocationHint" class="field-hint" data-i18n="incident_location_hint">Enter the accident location (at least 2 characters).</small>
             </label>
             <label>
               <span>Incident Description (English, Hindi, or Hinglish)</span>
-              <textarea id="incidentDescription" rows="4" required placeholder="Rear-ended at traffic signal. Front bumper cracked and right headlamp broken."></textarea>
+              <textarea id="incidentDescription" rows="4" required minlength="10" maxlength="4000" aria-describedby="incidentDescriptionHint" placeholder="Rear-ended at traffic signal. Front bumper cracked and right headlamp broken."></textarea>
+              <small id="incidentDescriptionHint" class="field-hint" data-i18n="incident_description_hint">Describe what happened and the damage (at least 10 characters).</small>
             </label>
             <div class="grid-2">
               <label class="checkbox-row">
@@ -214,8 +235,9 @@
 
       <!-- Admin No-Code Workflow Builder Tab -->
       <div id="workflowsTab" class="tab-panel hidden">
-        <div class="split-layout">
-          <div class="card">
+        <p id="workflowReadOnlyNotice" class="role-note hidden" role="note"></p>
+        <div class="split-layout workflow-layout" id="workflowLayout">
+          <div class="card" id="workflowBuilderPanel">
             <h2>Compile Natural-Language Workflow</h2>
             <p class="muted">Describe your claim DAG policy in plain English. ClaimPilot compiles, validates acyclicity, and versions it.</p>
             <form id="compileWorkflowForm" class="stack">
@@ -245,6 +267,16 @@
       </div>
     </section>
   </main>
+
+  <dialog id="documentViewer" class="document-viewer" aria-labelledby="documentViewerTitle">
+    <div class="document-viewer-content">
+      <div class="document-viewer-header">
+        <strong id="documentViewerTitle">Uploaded document</strong>
+        <button id="closeDocumentViewer" class="btn btn-outline" type="button">Close</button>
+      </div>
+      <iframe id="documentViewerFrame" class="document-viewer-frame" title="Uploaded claim document preview"></iframe>
+    </div>
+  </dialog>
 
   <script src="/app.js"></script>
 </body>
