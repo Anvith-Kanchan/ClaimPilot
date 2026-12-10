@@ -318,6 +318,7 @@ def test_visual_workflow_studio_static_contract(client):
     for element_id in (
         "workflowCanvas", "workflowEdges", "workflowToolPalette", "workflowInspector",
         "workflowValidationBanner", "workflowSimulationTrace", "workflowGenerateBtn",
+        "workflowSaveBtn", "workflowJsonEditor", "workflowApplyJsonBtn", "workflowLayout",
     ):
         assert f'id="{element_id}"' in html
     for asset in ("/app.js", "/styles.css"):

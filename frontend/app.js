@@ -809,6 +809,9 @@
     $("wfConditionRows").querySelectorAll(".wf-remove-condition").forEach((button) => {
       button.onclick = () => { button.closest(".workflow-condition-row").remove(); updateWorkflowConditionFromInspector(); };
     });
+    $("wfConditionRows").querySelectorAll("input,select").forEach((control) => {
+      control.addEventListener("change", updateWorkflowConditionFromInspector);
+    });
   }
 
   function renderWorkflowInspector() {
@@ -857,6 +860,7 @@
     else if (mode === "not") step.condition = { not: rows[0] };
     else step.condition = { [mode]: rows };
     renderWorkflowCanvas();
+    validateWorkflowStudio();
   }
 
   function dependsTransitively(targetId, candidateDependency) {
@@ -1242,6 +1246,7 @@
       }
       renderWorkflowCanvas();
       renderWorkflowInspector();
+      validateWorkflowStudio();
     });
   });
   $("wfNodeDependencies").addEventListener("change", () => {
@@ -1250,6 +1255,7 @@
     step.depends_on = Array.from($("wfNodeDependencies").querySelectorAll("input:checked")).map((input) => input.value);
     renderWorkflowCanvas();
     renderWorkflowInspector();
+    validateWorkflowStudio();
   });
   $("workflowDeleteNodeBtn").onclick = () => {
     const id = state.workflowSelectedStepId;
@@ -1258,6 +1264,7 @@
       .map((step) => ({ ...step, depends_on: step.depends_on.filter((dependency) => dependency !== id) }));
     state.workflowSelectedStepId = null;
     renderWorkflowStudio();
+    validateWorkflowStudio();
   };
 
   // Boot
