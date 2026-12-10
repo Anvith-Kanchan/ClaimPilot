@@ -27,7 +27,7 @@ def _env(primary: str, fallback: str | None = None, default: str = "") -> str:
 @dataclass(frozen=True)
 class Settings:
     env: str = field(default_factory=lambda: _env("CLAIMPILOT_ENV", default="development"))
-    host: str = field(default_factory=lambda: _env("CLAIMPILOT_HOST", default="0.0.0.0"))
+    host: str = field(default_factory=lambda: _env("CLAIMPILOT_HOST", default="127.0.0.1"))
     port: int = field(default_factory=lambda: int(_env("CLAIMPILOT_PORT", default="8000")))
     database_url: str = field(
         default_factory=lambda: _env(

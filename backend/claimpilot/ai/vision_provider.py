@@ -31,8 +31,7 @@ class LocalImageAnalysisProvider:
         try:
             from PIL import Image, ImageFilter, ImageStat
             import imagehash
-            image = Image.open(io.BytesIO(content))
-            image.verify()
+            Image.open(io.BytesIO(content)).verify()
             image = Image.open(io.BytesIO(content)).convert("RGB")
             width, height = image.size
             if width < 128 or height < 128:

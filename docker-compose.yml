@@ -33,6 +33,7 @@ services:
       - "8000:8000"
     environment: &claimpilot_env
       CLAIMPILOT_ENV: production
+      CLAIMPILOT_HOST: "0.0.0.0"
       CLAIMPILOT_DB_URL: postgresql://${POSTGRES_USER:-claimpilot}:${POSTGRES_PASSWORD:-claimpilot-local-only}@postgres:5432/${POSTGRES_DB:-claimpilot}
       CLAIMPILOT_REDIS_URL: redis://redis:6379/0
       CLAIMPILOT_EXECUTION_MODE: async

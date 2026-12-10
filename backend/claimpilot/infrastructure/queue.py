@@ -78,7 +78,7 @@ class RedisStreamWorkflowQueue:
             except ImportError as exc:  # pragma: no cover
                 raise RuntimeError("Redis queue requires redis>=5.0.") from exc
             client = redis.Redis.from_url(redis_url, decode_responses=True)
-        self.client = client
+        self.client: Any = client
         self.stream_name = stream_name
         self.consumer_group = consumer_group
         self.dlq_name = dead_letter_stream

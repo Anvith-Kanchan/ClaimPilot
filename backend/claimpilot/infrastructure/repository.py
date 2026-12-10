@@ -235,49 +235,64 @@ class ClaimPilotRepository:
         status: str | None = None,
         assigned_handler_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        clauses: list[str] = []
-        params: list[Any] = []
-        if customer_id:
-            clauses.append("customer_id = ?")
-            params.append(customer_id)
-        if status:
-            clauses.append("status = ?")
-            params.append(status)
-        if assigned_handler_id:
-            clauses.append("assigned_handler_id = ?")
-            params.append(assigned_handler_id)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        rows = self.db.fetchall(f"SELECT * FROM claims {where} ORDER BY created_at DESC", tuple(params))
-        return [self._hydrate_claim(r) for r in rows if r]  # type: ignore[misc]
+        rows = self.db.fetchall(
+            """
+            SELECT * FROM claims
+            WHERE (CAST(? AS TEXT) IS NULL OR customer_id = ?)
+              AND (CAST(? AS TEXT) IS NULL OR status = ?)
+              AND (CAST(? AS TEXT) IS NULL OR assigned_handler_id = ?)
+            ORDER BY created_at DESC
+            """,
+            (customer_id or None, customer_id or None, status or None, status or None,
+             assigned_handler_id or None, assigned_handler_id or None),
+        )
+        return [self._hydrate_claim(row) for row in rows if row]  # type: ignore[misc]
 
     def update_claim(self, claim_id: str, updates: dict[str, Any]) -> dict[str, Any]:
-        json_map = {
-            "damaged_zones": "damaged_zones_json",
-            "required_docs": "required_docs_json",
-            "missing_docs": "missing_docs_json",
-            "follow_up_questions": "follow_up_questions_json",
-            "intake_summary": "intake_summary_json",
-            "assessment": "assessment_json",
-            "settlement_breakdown": "settlement_breakdown_json",
-            "checker_report": "checker_report_json",
+        # SQL identifiers are selected only from this fixed allowlist.
+        statements = {
+            "status": "UPDATE claims SET status = ? WHERE id = ?",
+            "language": "UPDATE claims SET language = ? WHERE id = ?",
+            "incident_type": "UPDATE claims SET incident_type = ? WHERE id = ?",
+            "assigned_handler_id": "UPDATE claims SET assigned_handler_id = ? WHERE id = ?",
+            "incident_date": "UPDATE claims SET incident_date = ? WHERE id = ?",
+            "incident_location": "UPDATE claims SET incident_location = ? WHERE id = ?",
+            "incident_description": "UPDATE claims SET incident_description = ? WHERE id = ?",
+            "third_party_involved": "UPDATE claims SET third_party_involved = ? WHERE id = ?",
+            "drivable": "UPDATE claims SET drivable = ? WHERE id = ?",
+            "estimated_settlement": "UPDATE claims SET estimated_settlement = ? WHERE id = ?",
+            "decision_reason": "UPDATE claims SET decision_reason = ? WHERE id = ?",
+            "decided_by": "UPDATE claims SET decided_by = ? WHERE id = ?",
+            "decided_at": "UPDATE claims SET decided_at = ? WHERE id = ?",
+            "workflow_id": "UPDATE claims SET workflow_id = ? WHERE id = ?",
+            "workflow_version": "UPDATE claims SET workflow_version = ? WHERE id = ?",
+            "damaged_zones": "UPDATE claims SET damaged_zones_json = ? WHERE id = ?",
+            "required_docs": "UPDATE claims SET required_docs_json = ? WHERE id = ?",
+            "missing_docs": "UPDATE claims SET missing_docs_json = ? WHERE id = ?",
+            "follow_up_questions": "UPDATE claims SET follow_up_questions_json = ? WHERE id = ?",
+            "intake_summary": "UPDATE claims SET intake_summary_json = ? WHERE id = ?",
+            "assessment": "UPDATE claims SET assessment_json = ? WHERE id = ?",
+            "settlement_breakdown": "UPDATE claims SET settlement_breakdown_json = ? WHERE id = ?",
+            "checker_report": "UPDATE claims SET checker_report_json = ? WHERE id = ?",
         }
-        bool_fields = {"third_party_involved", "drivable"}
-        sets: list[str] = []
-        params: list[Any] = []
-        for k, v in updates.items():
-            if k in json_map:
-                sets.append(f"{json_map[k]} = ?")
-                params.append(_jdump(v) if v is not None else None)
-            elif k in bool_fields:
-                sets.append(f"{k} = ?")
-                params.append(1 if v else 0)
-            else:
-                sets.append(f"{k} = ?")
-                params.append(str(v) if k == "estimated_settlement" and v is not None else v)
-        sets.append("updated_at = ?")
-        params.append(utc_now_iso())
-        params.append(claim_id)
-        self.db.execute(f"UPDATE claims SET {', '.join(sets)} WHERE id = ?", tuple(params))
+        json_fields = {
+            "damaged_zones", "required_docs", "missing_docs", "follow_up_questions",
+            "intake_summary", "assessment", "settlement_breakdown", "checker_report",
+        }
+        boolean_fields = {"third_party_involved", "drivable"}
+        with self.db.transaction():
+            for field_name, value in updates.items():
+                statement = statements.get(field_name)
+                if statement is None:
+                    raise ValueError(f"Unsupported claim update field: {field_name}")
+                if field_name in json_fields:
+                    value = _jdump(value) if value is not None else None
+                elif field_name in boolean_fields:
+                    value = 1 if value else 0
+                elif field_name == "estimated_settlement" and value is not None:
+                    value = str(value)
+                self.db.execute(statement, (value, claim_id))
+            self.db.execute("UPDATE claims SET updated_at = ? WHERE id = ?", (utc_now_iso(), claim_id))
         return self.get_claim(claim_id)  # type: ignore[return-value]
 
     # --- Messages ---
@@ -394,36 +409,22 @@ class ClaimPilotRepository:
 
 
     def update_document_intelligence(
-        self,
-        doc_id: str,
-        *,
-        extracted_data: dict[str, Any] | None = None,
-        confidence_score: float | None = None,
-        validation_status: str | None = None,
-        phash: str | None = None,
-        ocr_provider: str | None = None,
+        self, doc_id: str, *, extracted_data: dict[str, Any] | None = None,
+        confidence_score: float | None = None, validation_status: str | None = None,
+        phash: str | None = None, ocr_provider: str | None = None,
         vision_analysis: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        fields: list[str] = []
-        params: list[Any] = []
-        if extracted_data is not None:
-            fields.append("extracted_data_json = ?")
-            params.append(_jdump(extracted_data))
-        if confidence_score is not None:
-            fields.append("confidence_score = ?")
-            params.append(float(confidence_score))
-        if validation_status is not None:
-            fields.append("validation_status = ?")
-            params.append(validation_status)
-        if phash is not None or vision_analysis is not None:
-            fields.extend(["phash = ?", "vision_analysis_json = ?"])
-            params.extend([phash, _jdump(vision_analysis or {})])
-        if ocr_provider is not None:
-            fields.append("ocr_provider = ?")
-            params.append(ocr_provider)
-        if fields:
-            params.append(doc_id)
-            self.db.execute(f"UPDATE claim_documents SET {', '.join(fields)} WHERE id = ?", tuple(params))
+        with self.db.transaction():
+            if extracted_data is not None:
+                self.db.execute("UPDATE claim_documents SET extracted_data_json = ? WHERE id = ?", (_jdump(extracted_data), doc_id))
+            if confidence_score is not None:
+                self.db.execute("UPDATE claim_documents SET confidence_score = ? WHERE id = ?", (float(confidence_score), doc_id))
+            if validation_status is not None:
+                self.db.execute("UPDATE claim_documents SET validation_status = ? WHERE id = ?", (validation_status, doc_id))
+            if phash is not None or vision_analysis is not None:
+                self.db.execute("UPDATE claim_documents SET phash = ?, vision_analysis_json = ? WHERE id = ?", (phash, _jdump(vision_analysis or {}), doc_id))
+            if ocr_provider is not None:
+                self.db.execute("UPDATE claim_documents SET ocr_provider = ? WHERE id = ?", (ocr_provider, doc_id))
         return self.get_document(doc_id)
 
     def list_documents_with_phash(self, *, exclude_claim_id: str | None = None) -> list[dict[str, Any]]:
@@ -527,35 +528,21 @@ class ClaimPilotRepository:
         return result
 
     def update_workflow_run(
-        self,
-        run_id: str,
-        *,
-        status: str | None = None,
-        context: dict[str, Any] | None = None,
-        current_step_id: str | None = None,
-        error_message: str | None = None,
-        completed: bool = False,
+        self, run_id: str, *, status: str | None = None, context: dict[str, Any] | None = None,
+        current_step_id: str | None = None, error_message: str | None = None, completed: bool = False,
     ) -> dict[str, Any]:
-        sets: list[str] = []
-        params: list[Any] = []
-        if status is not None:
-            sets.append("status = ?")
-            params.append(status)
-        if context is not None:
-            sets.append("context_json = ?")
-            params.append(_jdump(context))
-        if current_step_id is not None:
-            sets.append("current_step_id = ?")
-            params.append(current_step_id)
-        if error_message is not None:
-            sets.append("error_message = ?")
-            params.append(error_message)
-        if completed:
-            sets.append("completed_at = ?")
-            params.append(utc_now_iso())
-        if sets:
-            params.append(run_id)
-            self.db.execute(f"UPDATE workflow_runs SET {', '.join(sets)} WHERE id = ?", tuple(params))
+        statements = (
+            ("status", "UPDATE workflow_runs SET status = ? WHERE id = ?", status),
+            ("context", "UPDATE workflow_runs SET context_json = ? WHERE id = ?", _jdump(context) if context is not None else None),
+            ("current_step_id", "UPDATE workflow_runs SET current_step_id = ? WHERE id = ?", current_step_id),
+            ("error_message", "UPDATE workflow_runs SET error_message = ? WHERE id = ?", error_message),
+        )
+        with self.db.transaction():
+            for _name, statement, value in statements:
+                if value is not None:
+                    self.db.execute(statement, (value, run_id))
+            if completed:
+                self.db.execute("UPDATE workflow_runs SET completed_at = ? WHERE id = ?", (utc_now_iso(), run_id))
         return self.get_workflow_run(run_id)  # type: ignore[return-value]
 
     def record_step_run(
@@ -669,16 +656,15 @@ class ClaimPilotRepository:
         return self.db.fetchone("SELECT * FROM notifications WHERE id = ?", (nid,))  # type: ignore[return-value]
 
     def list_notifications(self, *, user_id: str | None = None, claim_id: str | None = None) -> list[dict[str, Any]]:
-        clauses: list[str] = []
-        params: list[Any] = []
-        if user_id:
-            clauses.append("user_id = ?")
-            params.append(user_id)
-        if claim_id:
-            clauses.append("claim_id = ?")
-            params.append(claim_id)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        return self.db.fetchall(f"SELECT * FROM notifications {where} ORDER BY created_at DESC", tuple(params))
+        return self.db.fetchall(
+            """
+            SELECT * FROM notifications
+            WHERE (CAST(? AS TEXT) IS NULL OR user_id = ?)
+              AND (CAST(? AS TEXT) IS NULL OR claim_id = ?)
+            ORDER BY created_at DESC
+            """,
+            (user_id or None, user_id or None, claim_id or None, claim_id or None),
+        )
 
     # --- Idempotency Keys ---
     def get_idempotency_record(self, key: str, user_id: str, request_path: str) -> dict[str, Any] | None:
@@ -750,21 +736,22 @@ class ClaimPilotRepository:
         return row
 
     def update_workflow_job(self, job_id: str, **updates: Any) -> dict[str, Any] | None:
-        allowed = {
-            "status", "run_id", "attempt_count", "lease_owner", "lease_expires_at",
-            "last_error", "max_attempts",
+        statements = {
+            "status": "UPDATE workflow_jobs SET status = ? WHERE id = ?",
+            "run_id": "UPDATE workflow_jobs SET run_id = ? WHERE id = ?",
+            "attempt_count": "UPDATE workflow_jobs SET attempt_count = ? WHERE id = ?",
+            "lease_owner": "UPDATE workflow_jobs SET lease_owner = ? WHERE id = ?",
+            "lease_expires_at": "UPDATE workflow_jobs SET lease_expires_at = ? WHERE id = ?",
+            "last_error": "UPDATE workflow_jobs SET last_error = ? WHERE id = ?",
+            "max_attempts": "UPDATE workflow_jobs SET max_attempts = ? WHERE id = ?",
         }
-        fields = [(key, value) for key, value in updates.items() if key in allowed]
+        fields = [(key, value) for key, value in updates.items() if key in statements]
         if not fields:
             return self.get_workflow_job(job_id)
-        sets = [f"{key} = ?" for key, _ in fields]
-        params = [value for _, value in fields]
-        sets.append("updated_at = ?")
-        params.extend([utc_now_iso(), job_id])
-        self.db.execute(
-            f"UPDATE workflow_jobs SET {', '.join(sets)} WHERE id = ?",
-            tuple(params),
-        )
+        with self.db.transaction():
+            for key, value in fields:
+                self.db.execute(statements[key], (value, job_id))
+            self.db.execute("UPDATE workflow_jobs SET updated_at = ? WHERE id = ?", (utc_now_iso(), job_id))
         return self.get_workflow_job(job_id)
 
     def acquire_workflow_job_lease(
