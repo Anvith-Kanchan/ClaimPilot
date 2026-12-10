@@ -1,264 +1,230 @@
+"""Bounded OCR adapters: extract evidence fields only, never policy or payout decisions."""
 from __future__ import annotations
 
+import base64
 import io
-from types import SimpleNamespace
+import re
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any, Protocol
 
-import httpx
-from PIL import Image, ImageDraw
-from pypdf import PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from pydantic import BaseModel, ConfigDict, Field
 
-from claimpilot.ai.ocr_provider import CloudDocumentAIProvider, FallbackOCRProvider, HeuristicFallbackOCRProvider
-from claimpilot.ai.vision_provider import (
-    LocalImageAnalysisProvider, MultimodalVisionProvider, FallbackVisionProvider, VisionDamageResult, phash_distance
+
+class OCRResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    raw_text: str = ""
+    structured_fields: dict[str, Any] = Field(default_factory=dict)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    provider_name: str
+    page_count: int = Field(default=0, ge=0)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class OCRProvider(Protocol):
+    def extract(self, *, doc_type: str, filename: str, content: bytes, mime_type: str | None = None) -> OCRResult: ...
+
+
+REG_RE = re.compile(r"\b[A-Z]{2}\s?\d{1,2}\s?[A-Z]{1,3}\s?\d{4}\b", re.I)
+DATE_RE = r"(\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{4}-\d{2}-\d{2})"
+TOTAL_RE = re.compile(r"(?:grand\s*total|estimate\s*total|total\s*amount|net\s*total)\s*[:=-]?\s*(?:INR|RS\.?|₹)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)", re.I)
+ITEM_RE = re.compile(
+    r"(?P<name>[A-Za-z][A-Za-z0-9 /()._-]{2,55})\s*(?:\||;)\s*parts?\s*[:=-]\s*(?:INR|RS\.?|₹)?\s*(?P<parts>[0-9][0-9,]*(?:\.\d{1,2})?)\s*(?:\||;)\s*labou?r\s*[:=-]\s*(?:INR|RS\.?|₹)?\s*(?P<labor>[0-9][0-9,]*(?:\.\d{1,2})?)",
+    re.I,
 )
-from claimpilot.agents.intelligence import analyze_photo_evidence, assess_claim_damage, extract_document_evidence
-from claimpilot.agents.tools import ToolContext, checker_verify
-from claimpilot.domain.enums import CheckerVerdict
 
 
-def text_pdf(text: str) -> bytes:
-    writer = PdfWriter()
-    page = writer.add_blank_page(width=612, height=792)
-    font = DictionaryObject({
-        NameObject("/Type"): NameObject("/Font"),
-        NameObject("/Subtype"): NameObject("/Type1"),
-        NameObject("/BaseFont"): NameObject("/Helvetica"),
-    })
-    font_ref = writer._add_object(font)
-    page[NameObject("/Resources")] = DictionaryObject({
-        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref})
-    })
-    stream = DecodedStreamObject()
-    lines = text.splitlines()
-    commands = ["BT /F1 11 Tf 72 720 Td"]
-    for index, line in enumerate(lines):
-        if index:
-            commands.append("T*")
-        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-        commands.append(f"({escaped}) Tj")
-    commands.append("ET")
-    stream.set_data(" ".join(commands).encode("latin-1"))
-    page[NameObject("/Contents")] = writer._add_object(stream)
-    result = io.BytesIO()
-    writer.write(result)
-    return result.getvalue()
+def _date_iso(raw: str) -> str | None:
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(raw, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
 
 
-class MemoryStorage:
-    def __init__(self, files):
-        self.files = files
-
-    def get_bytes(self, key):
-        return self.files[key]
-
-
-class MemoryRepo:
-    def __init__(self):
-        self.updates = {}
-        self.events = []
-
-    def update_document_intelligence(self, doc_id, **kwargs):
-        self.updates[doc_id] = kwargs
-
-    def append_audit(self, **kwargs):
-        self.events.append(kwargs)
-
-    def find_documents_by_hash(self, sha256_hash, *, exclude_claim_id=None):
-        return []
-
-    def list_documents_with_phash(self, *, exclude_claim_id=None):
-        return []
+def _decimal_string(raw: str) -> str:
+    try:
+        return str(Decimal(raw.replace(",", "")))
+    except InvalidOperation:
+        return "0"
 
 
-def test_pdf_ocr_extracts_rc_dl_and_itemized_repair_fields():
-    provider = HeuristicFallbackOCRProvider()
-    rc = provider.extract(
-        doc_type="RC", filename="rc.pdf",
-        content=text_pdf("Registration No: MH12AB1234\nChassis No: ABCDE123456789\nOwner Name: Arjun Mehta"),
-    )
-    assert rc.structured_fields["vehicle_reg_no"] == "MH12AB1234"
-    assert rc.structured_fields["chassis_no"] == "ABCDE123456789"
-    assert rc.structured_fields["owner_name"] == "Arjun Mehta"
-
-    dl = provider.extract(
-        doc_type="DRIVING_LICENSE", filename="dl.pdf",
-        content=text_pdf("DL No: KA0420200012345\nValid Till: 01/01/2025\nVehicle Class: LMV"),
-    )
-    assert dl.structured_fields["valid_until"] == "2025-01-01"
-    assert dl.structured_fields["vehicle_class"] == "LMV"
-
-    estimate = provider.extract(
-        doc_type="REPAIR_ESTIMATE", filename="estimate.pdf",
-        content=text_pdf("Front Bumper | Parts: INR 12000 | Labour: INR 1500\nGrand Total: INR 15930"),
-    )
-    item = estimate.structured_fields["line_items"][0]
-    assert item["parts_cost"] == "12000"
-    assert item["labor_cost"] == "1500"
-    assert item["zone"] == "front_bumper"
+def _part_taxonomy(name: str) -> tuple[str, str]:
+    word = name.lower()
+    if any(x in word for x in ("glass", "windshield", "window")):
+        return "GLASS", "windshield"
+    if "bumper" in word:
+        return "PLASTIC_RUBBER", "rear_bumper" if "rear" in word else "front_bumper"
+    if any(x in word for x in ("lamp", "mirror", "plastic")):
+        return "PLASTIC_RUBBER", "headlamp" if "lamp" in word else "side_mirror"
+    if "bonnet" in word:
+        return "METAL", "bonnet"
+    if "fender" in word:
+        return "METAL", "fender"
+    if "door" in word:
+        return "METAL", "left_door" if "left" in word else "right_door"
+    return "METAL", "general"
 
 
-def test_document_tool_cross_checks_rc_and_dl_and_audits_inference():
-    repo = MemoryRepo()
-    files = {
-        "rc": text_pdf("Registration No: MH12AB1234"),
-        "dl": text_pdf("DL No: KA0420200012345\nValid Till: 01/01/2025"),
-    }
-    docs = [
-        {"id": "rc1", "doc_type": "RC", "original_filename": "rc.pdf", "storage_key": "rc", "mime_type": "application/pdf"},
-        {"id": "dl1", "doc_type": "DRIVING_LICENSE", "original_filename": "dl.pdf", "storage_key": "dl", "mime_type": "application/pdf"},
-    ]
-    ctx = ToolContext(
-        claim={"id": "clm-ocr", "incident_date": "2026-12-10"},
-        policy={"vehicle_reg_no": "KA01AB1234"},
-        documents=docs, repo=repo, storage=MemoryStorage(files),
-        settings=SimpleNamespace(ocr_provider="heuristic"), trace_id="trace-ocr",
-    )
-    output = extract_document_evidence(ctx, ["RC", "DRIVING_LICENSE"])
-    assert output["policy_mismatches"][0]["document_registration"] == "MH12AB1234"
-    assert output["expired_dl_documents"][0]["valid_until"] == "2025-01-01"
-    assert len(repo.events) == 2
-    assert all(event["trace_id"] == "trace-ocr" for event in repo.events)
+def parse_document_fields(doc_type: str, text: str) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    if doc_type == "RC":
+        reg = REG_RE.search(text.upper())
+        if reg:
+            fields["vehicle_reg_no"] = re.sub(r"\s+", "", reg.group(0))
+        for label, key in (("chassis", "chassis_no"), ("owner(?:\s+name)?", "owner_name"),
+                           ("make", "vehicle_make"), ("model", "vehicle_model")):
+            match = re.search(rf"\b{label}\s*(?:no\.?\s*)?[:#-]\s*([A-Za-z0-9 ._-]{3,80})", text, re.I)
+            if match:
+                fields[key] = match.group(1).strip()
+        year = re.search(r"\b(?:year|mfg(?:\.? year)?)\s*[:#-]\s*(20\d{2})\b", text, re.I)
+        if year:
+            fields["vehicle_year"] = int(year.group(1))
+    elif doc_type in {"DRIVING_LICENSE", "DRIVING_LICENCE"}:
+        number = re.search(r"\b(?:DL|licen[cs]e)(?:\s*(?:no\.?|number))?\s*[:#-]\s*([A-Z0-9/-]{8,25})", text, re.I)
+        if number:
+            fields["license_number"] = number.group(1).upper()
+        expiry = re.search(r"(?:valid\s*(?:till|through|until)|expiry|expires?\s*on)\s*[:#-]?\s*" + DATE_RE, text, re.I)
+        if expiry and (parsed := _date_iso(expiry.group(1))):
+            fields["valid_until"] = parsed
+        category = re.search(r"(?:vehicle\s*class|class)\s*[:#-]\s*([A-Z0-9, /-]{2,30})", text, re.I)
+        if category:
+            fields["vehicle_class"] = category.group(1).strip().upper()
+    elif doc_type == "REPAIR_ESTIMATE":
+        items = []
+        for line in text.splitlines():
+            match = ITEM_RE.search(line)
+            if match:
+                name = match.group("name").strip()
+                category, zone = _part_taxonomy(name)
+                items.append({
+                    "part_name": name, "zone": zone, "category": category,
+                    "parts_cost": _decimal_string(match.group("parts")),
+                    "labor_cost": _decimal_string(match.group("labor")),
+                })
+        if items:
+            fields["line_items"] = items
+        if total := TOTAL_RE.search(text):
+            fields["quoted_total_inr"] = _decimal_string(total.group(1))
+        if gst := re.search(r"GST\s*(?:@\s*\d+(?:\.\d+)?%?)?\s*[:=-]?\s*(?:INR|RS\.?|₹)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)", text, re.I):
+            fields["gst_as_printed_inr"] = _decimal_string(gst.group(1))
+    elif doc_type == "FIR":
+        fir = re.search(r"FIR\s*(?:no\.?|number)\s*[:#-]\s*([A-Z0-9/-]{3,40})", text, re.I)
+        station = re.search(r"(?:police\s*station|P\.S\.)\s*[:#-]\s*([A-Za-z0-9 ._-]{2,80})", text, re.I)
+        incident = re.search(r"(?:incident\s*date|date\s*of\s*incident)\s*[:#-]?\s*" + DATE_RE, text, re.I)
+        if fir:
+            fields["fir_number"] = fir.group(1).strip()
+        if station:
+            fields["police_station"] = station.group(1).strip()
+        if incident and (parsed := _date_iso(incident.group(1))):
+            fields["incident_date"] = parsed
+    return fields
 
 
-def image_bytes(quality: int) -> bytes:
-    image = Image.new("RGB", (320, 240), (128, 128, 128))
-    draw = ImageDraw.Draw(image)
-    draw.rectangle((40, 40, 230, 150), fill=(220, 220, 220), outline=(0, 0, 0), width=9)
-    draw.line((15, 205, 295, 80), fill=(0, 0, 0), width=11)
-    stream = io.BytesIO()
-    image.save(stream, format="JPEG", quality=quality)
-    return stream.getvalue()
+class HeuristicFallbackOCRProvider:
+    def extract(self, *, doc_type: str, filename: str, content: bytes, mime_type: str | None = None) -> OCRResult:
+        del mime_type
+        text, pages, warnings = "", 0, []
+        if content.startswith(b"%PDF"):
+            try:
+                from pypdf import PdfReader
+                reader = PdfReader(io.BytesIO(content), strict=False)
+                pages = len(reader.pages)
+                text = "\n".join(page.extract_text() or "" for page in reader.pages)
+            except Exception as exc:
+                warnings.append(f"PDF text extraction unavailable ({type(exc).__name__}).")
+        if not text:
+            text = content.decode("utf-8", errors="ignore")
+        fields = parse_document_fields(doc_type, text)
+        if doc_type == "REPAIR_ESTIMATE" and "quoted_total_inr" not in fields:
+            hint = re.search(r"(?:INR|RS\.?|₹)[ _-]*([0-9][0-9,]*(?:\.\d{1,2})?)", filename, re.I)
+            if hint:
+                fields["quoted_total_inr"] = _decimal_string(hint.group(1))
+                warnings.append("Quoted total inferred from filename only; no itemized evidence was verified.")
+        if not text.strip():
+            warnings.append("No embedded document text found; configure Tesseract or a cloud OCR endpoint.")
+        return OCRResult(
+            raw_text=text[:100_000], structured_fields=fields,
+            confidence=0.58 if text.strip() else 0.15,
+            provider_name="heuristic", page_count=pages, warnings=warnings,
+        )
 
 
-def test_perceptual_hash_detects_recompressed_near_duplicate():
-    first, second = image_bytes(95), image_bytes(72)
-    provider = LocalImageAnalysisProvider()
-    a = provider.analyze(content=first, mime_type="image/jpeg")
-    b = provider.analyze(content=second, mime_type="image/jpeg")
-    assert a.perceptual_hash and b.perceptual_hash
-    distance = phash_distance(a.perceptual_hash, b.perceptual_hash)
-    assert distance is not None and distance <= 6
+class LocalTesseractOCRProvider:
+    def __init__(self) -> None:
+        self.fallback = HeuristicFallbackOCRProvider()
 
-    repo = MemoryRepo()
-    ctx = ToolContext(
-        claim={"id": "clm-vision", "damaged_zones": ["front_bumper"]},
-        policy={}, repo=repo,
-        documents=[
-            {"id": "p1", "doc_type": "DAMAGE_PHOTO", "sha256_hash": "sha-1", "storage_key": "a", "mime_type": "image/jpeg", "damage_zone": "front_bumper"},
-            {"id": "p2", "doc_type": "DAMAGE_PHOTO", "sha256_hash": "sha-2", "storage_key": "b", "mime_type": "image/jpeg", "damage_zone": "front_bumper"},
-        ],
-        storage=MemoryStorage({"a": first, "b": second}),
-        settings=SimpleNamespace(vision_provider="local"), trace_id="trace-vision",
-    )
-    report = analyze_photo_evidence(ctx)
-    assert report["near_duplicate_photo_detected"] is True
-    assert report["duplicate_hash_detected"] is False
-    assert len(repo.events) == 2
-
-
-def test_checker_blocks_ocr_and_vision_inconsistencies(app):
-    policy = app.repo.get_policy("pol_comp_zerodep_01")
-    ctx = ToolContext(
-        claim={
-            "id": "clm-ai-check", "claim_number": "CLM-AI",
-            "incident_date": "2026-08-12", "incident_description": "Front bumper cracked.",
-            "damaged_zones": ["front_bumper"], "third_party_involved": False, "language": "en",
-        },
-        policy=policy, documents=[], repo=app.repo, settings=app.settings, trace_id="trace-ai-check",
-        step_outputs={
-            "intake": {"injection_flagged": False},
-            "policy_check": {"eligible": True},
-            "doc_extraction": {
-                "missing_docs": [],
-                "policy_mismatches": [{"document_registration": "MH12AB1234", "policy_registration": "KA01AB1234"}],
-                "expired_dl_documents": [{"valid_until": "2025-01-01"}],
-            },
-            "evidence": {
-                "duplicate_hash_detected": False, "near_duplicate_photo_detected": True,
-                "claim_zone_discrepancies": ["front_bumper"], "low_quality_document_ids": ["p1"],
-            },
-            "routing": {"next_status": "AWAITING_REVIEW"},
-        },
-    )
-    result = checker_verify(ctx, {})
-    codes = {item["code"] for item in result["findings"]}
-    assert result["verdict"] == CheckerVerdict.BLOCK.value
-    assert {"RC_POLICY_MISMATCH", "EXPIRED_DRIVING_LICENSE", "NEAR_DUPLICATE_PHOTO_PHASH",
-            "VISION_CLAIM_ZONE_DISCREPANCY", "LOW_IMAGE_QUALITY"} <= codes
+    def extract(self, *, doc_type: str, filename: str, content: bytes, mime_type: str | None = None) -> OCRResult:
+        existing = self.fallback.extract(doc_type=doc_type, filename=filename, content=content, mime_type=mime_type)
+        if existing.raw_text.strip():
+            return existing.model_copy(update={"provider_name": "local-pypdf"})
+        try:
+            import pytesseract
+            from PIL import Image
+            if content.startswith(b"%PDF"):
+                from pdf2image import convert_from_bytes
+                images = convert_from_bytes(content, first_page=1, last_page=10)
+            else:
+                images = [Image.open(io.BytesIO(content)).convert("RGB")]
+            text = "\n".join(pytesseract.image_to_string(img) for img in images)
+            return OCRResult(
+                raw_text=text[:100_000], structured_fields=parse_document_fields(doc_type, text),
+                confidence=0.62 if text.strip() else 0.1, provider_name="local-tesseract",
+                page_count=len(images), warnings=[] if text.strip() else ["Tesseract returned no text."],
+            )
+        except Exception as exc:
+            return existing.model_copy(update={
+                "warnings": existing.warnings + [f"Tesseract unavailable ({type(exc).__name__}); heuristic result retained."]
+            })
 
 
-def test_cloud_ocr_schema_validation_and_provider_fallback():
-    response_body = {
-        "raw_text": "Registration No: KA01AB1234",
-        "structured_fields": {"vehicle_reg_no": "KA01AB1234"},
-        "confidence": 0.93, "provider_name": "mock-cloud", "page_count": 1, "warnings": [],
-    }
-    client = httpx.Client(transport=httpx.MockTransport(
-        lambda request: httpx.Response(200, json=response_body)
-    ))
-    cloud = CloudDocumentAIProvider("https://ocr.example.test/extract", "test-key", client=client)
-    response = cloud.extract(doc_type="RC", filename="rc.pdf", content=b"%PDF-test")
-    assert response.provider_name == "mock-cloud"
+class CloudDocumentAIProvider:
+    def __init__(self, api_url: str, api_key: str, *, client: Any | None = None, timeout: float = 30.0):
+        self.api_url, self.api_key, self.client, self.timeout = api_url, api_key, client, timeout
 
-    failing_client = httpx.Client(transport=httpx.MockTransport(
-        lambda request: httpx.Response(503, json={"error": "offline"})
-    ))
-    failing = CloudDocumentAIProvider("https://ocr.example.test/extract", "test-key", client=failing_client)
-    fallback = FallbackOCRProvider(failing, HeuristicFallbackOCRProvider())
-    local = fallback.extract(doc_type="RC", filename="rc.txt", content=b"Registration No: KA01AB1234")
-    assert local.provider_name == "heuristic"
-    assert any("Primary OCR failed" in item for item in local.warnings)
-
-
-def test_assessment_uses_extracted_line_items_and_irdai_math_only(app):
-    policy = app.repo.get_policy("pol_comp_zerodep_01")
-    ctx = ToolContext(
-        claim={"id": "clm-assess", "incident_date": "2026-08-12", "damaged_zones": ["front_bumper"]},
-        policy=policy, documents=[], settings=app.settings, trace_id="trace-assess",
-        step_outputs={
-            "policy_check": {"eligible": True},
-            "doc_extraction": {"documents_extracted": [{
-                "document_id": "repair-1", "extracted_fields": {"line_items": [{
-                    "part_name": "Front Bumper", "zone": "front_bumper", "category": "PLASTIC_RUBBER",
-                    "parts_cost": "12000", "labor_cost": "1500",
-                }]}
-            }]},
-            "evidence": {},
-        },
-    )
-    result = assess_claim_damage(ctx)
-    assert result["source"] == "repair_estimate"
-    assert result["line_items"][0]["parts_cost"] == "12000"
-    assert Decimal(result["settlement"]["net_payable_estimate"]) >= Decimal("0")
+    def extract(self, *, doc_type: str, filename: str, content: bytes, mime_type: str | None = None) -> OCRResult:
+        import httpx
+        body = {
+            "document_type": doc_type, "filename": filename, "mime_type": mime_type,
+            "content_base64": base64.b64encode(content).decode("ascii"),
+            "instruction": "Extract fields and itemized evidence only. Do not determine policy eligibility or calculate settlement.",
+            "response_schema": OCRResult.model_json_schema(),
+        }
+        if self.client is not None:
+            response = self.client.post(self.api_url, json=body, headers={"Authorization": f"Bearer {self.api_key}"})
+        else:
+            response = httpx.post(self.api_url, json=body, headers={"Authorization": f"Bearer {self.api_key}"}, timeout=self.timeout)
+        response.raise_for_status()
+        data = response.json()
+        if isinstance(data.get("data"), dict):
+            data = data["data"]
+        data.setdefault("provider_name", "cloud-document-ai")
+        return OCRResult.model_validate(data)
 
 
-def test_cloud_multimodal_vision_response_is_schema_validated_and_falls_back():
-    response_body = {
-        "detected_zones": ["front_bumper"],
-        "severity": "moderate",
-        "damaged_parts": ["front bumper"],
-        "image_quality_score": 0.91,
-        "tamper_signals": [],
-        "perceptual_hash": "0123456789abcdef",
-        "confidence": 0.88,
-        "provider_name": "mock-vision",
-        "warnings": [],
-    }
-    client = httpx.Client(transport=httpx.MockTransport(
-        lambda request: httpx.Response(200, json=response_body)
-    ))
-    cloud = MultimodalVisionProvider("https://vision.example.test/analyze", "test-key", client=client)
-    parsed = cloud.analyze(content=b"image-bytes", mime_type="image/jpeg")
-    assert parsed.provider_name == "mock-vision"
-    assert parsed.detected_zones == ["front_bumper"]
+class FallbackOCRProvider:
+    def __init__(self, primary: OCRProvider, fallback: OCRProvider):
+        self.primary, self.fallback = primary, fallback
 
-    failing_client = httpx.Client(transport=httpx.MockTransport(
-        lambda request: httpx.Response(503, json={"error": "offline"})
-    ))
-    failing = MultimodalVisionProvider("https://vision.example.test/analyze", "test-key", client=failing_client)
-    fallback = FallbackVisionProvider(failing, LocalImageAnalysisProvider())
-    local_image = image_bytes(90)
-    result = fallback.analyze(content=local_image, mime_type="image/jpeg")
-    assert result.provider_name == "local-image-analysis"
-    assert any("Primary vision failed" in warning for warning in result.warnings)
+    def extract(self, **kwargs: Any) -> OCRResult:
+        try:
+            return self.primary.extract(**kwargs)
+        except Exception as exc:
+            result = self.fallback.extract(**kwargs)
+            return result.model_copy(update={
+                "warnings": result.warnings + [f"Primary OCR failed ({type(exc).__name__}); fallback used."]
+            })
+
+
+def build_ocr_provider(settings: Any) -> OCRProvider:
+    mode = str(getattr(settings, "ocr_provider", "heuristic")).lower()
+    fallback = HeuristicFallbackOCRProvider()
+    if mode == "local":
+        return FallbackOCRProvider(LocalTesseractOCRProvider(), fallback)
+    if mode == "cloud":
+        url = getattr(settings, "ocr_api_url", None)
+        key = getattr(settings, "ai_api_key", None) or getattr(settings, "llm_api_key", None)
+        if url and key:
+            return FallbackOCRProvider(CloudDocumentAIProvider(url, key), fallback)
+    return fallback

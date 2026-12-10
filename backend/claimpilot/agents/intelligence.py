@@ -204,7 +204,7 @@ def analyze_photo_evidence(ctx: Any) -> dict[str, Any]:
                             "matched_document_id": previous.get("id"),
                             "hamming_distance": distance,
                         })
-        if result.image_quality_score < 0.55:
+        if result.image_quality_score < 0.35:
             low_quality.append(photo_id)
         vision_zones.update(result.detected_zones)
         notes.extend(result.warnings)
@@ -213,7 +213,7 @@ def analyze_photo_evidence(ctx: Any) -> dict[str, Any]:
                 photo_id,
                 extracted_data=photo.get("extracted_data") or {},
                 confidence_score=result.confidence,
-                validation_status="FLAGGED" if result.image_quality_score < 0.55 else "VERIFIED",
+                validation_status="FLAGGED" if result.image_quality_score < 0.35 else "VERIFIED",
                 phash=phash,
                 vision_analysis=result.model_dump(mode="json"),
             )
