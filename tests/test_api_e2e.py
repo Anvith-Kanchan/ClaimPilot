@@ -86,7 +86,7 @@ def test_full_claim_lifecycle_docs_upload_and_handler_approval(
     updated_claim = r_photo.get_json()["claim"]
     assert updated_claim["missing_docs"] == []
     assert updated_claim["status"] == "AWAITING_REVIEW"
-    assert updated_claim["checker_report"]["verdict"] == "PASS"
+    assert updated_claim["checker_report"]["verdict"] == "PASS", updated_claim["checker_report"]
     uploaded_doc = r_photo.get_json()["document"]
     assert "storage_key" not in uploaded_doc
     assert "workflow_runs" not in r_photo.get_json()

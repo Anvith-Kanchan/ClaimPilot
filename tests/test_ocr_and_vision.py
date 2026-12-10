@@ -23,7 +23,11 @@ def text_pdf(text: str) -> bytes:
     for index, line in enumerate(lines):
         if index:
             commands.append("T*")
+        # Some PDF text extractors concatenate adjacent Tj operands without line
+        # separators; keep a real trailing word boundary between logical lines.
         escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        if index < len(lines) - 1:
+            escaped += " "
         commands.append(f"({escaped}) Tj")
     commands.append("ET")
     stream = " ".join(commands).encode("latin-1")
