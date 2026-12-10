@@ -25,11 +25,11 @@ class OCRProvider(Protocol):
     def extract(self, *, doc_type: str, filename: str, content: bytes, mime_type: str | None = None) -> OCRResult: ...
 
 
-REG_RE = re.compile(r"\\b[A-Z]{2}\\s?\\d{1,2}\\s?[A-Z]{1,3}\\s?\\d{4}\\b", re.I)
-DATE_RE = r"(\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|\\d{4}-\\d{2}-\\d{2})"
-TOTAL_RE = re.compile(r"(?:grand\\s*total|estimate\\s*total|total\\s*amount|net\\s*total)\\s*[:=-]?\\s*(?:INR|RS\\.?|₹)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)", re.I)
+REG_RE = re.compile(r"\b[A-Z]{2}\s?\d{1,2}\s?[A-Z]{1,3}\s?\d{4}\b", re.I)
+DATE_RE = r"(\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{4}-\d{2}-\d{2})"
+TOTAL_RE = re.compile(r"(?:grand\s*total|estimate\s*total|total\s*amount|net\s*total)\s*[:=-]?\s*(?:INR|RS\.?|₹)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)", re.I)
 ITEM_RE = re.compile(
-    r"(?P<name>[A-Za-z][A-Za-z0-9 /()._-]{2,55})\\s*(?:\\||;)\\s*parts?\\s*[:=-]\\s*(?:INR|RS\\.?|₹)?\\s*(?P<parts>[0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*(?:\\||;)\\s*labou?r\\s*[:=-]\\s*(?:INR|RS\\.?|₹)?\\s*(?P<labor>[0-9][0-9,]*(?:\\.\\d{1,2})?)",
+    r"(?P<name>[A-Za-z][A-Za-z0-9 /()._-]{2,55})\s*(?:\||;)\s*parts?\s*[:=-]\s*(?:INR|RS\.?|₹)?\s*(?P<parts>[0-9][0-9,]*(?:\.\d{1,2})?)\s*(?:\||;)\s*labou?r\s*[:=-]\s*(?:INR|RS\.?|₹)?\s*(?P<labor>[0-9][0-9,]*(?:\.\d{1,2})?)",
     re.I,
 )
 
@@ -72,23 +72,23 @@ def parse_document_fields(doc_type: str, text: str) -> dict[str, Any]:
     if doc_type == "RC":
         reg = REG_RE.search(text.upper())
         if reg:
-            fields["vehicle_reg_no"] = re.sub(r"\\s+", "", reg.group(0))
-        for label, key in (("chassis", "chassis_no"), ("owner(?:\\s+name)?", "owner_name"),
+            fields["vehicle_reg_no"] = re.sub(r"\s+", "", reg.group(0))
+        for label, key in (("chassis", "chassis_no"), ("owner(?:\s+name)?", "owner_name"),
                            ("make", "vehicle_make"), ("model", "vehicle_model")):
-            match = re.search(rf"\\b{label}\\s*(?:no\\.?\\s*)?[:#-]\\s*([A-Za-z0-9 ._-]{{3,80}})", text, re.I)
+            match = re.search(rf"\b{label}\s*(?:no\.?\s*)?[:#-]\s*([A-Za-z0-9 ._-]{3,80})", text, re.I)
             if match:
                 fields[key] = match.group(1).strip()
-        year = re.search(r"\\b(?:year|mfg(?:\\.? year)?)\\s*[:#-]\\s*(20\\d{{2}})\\b", text, re.I)
+        year = re.search(r"\b(?:year|mfg(?:\.? year)?)\s*[:#-]\s*(20\d{2})\b", text, re.I)
         if year:
             fields["vehicle_year"] = int(year.group(1))
     elif doc_type in {"DRIVING_LICENSE", "DRIVING_LICENCE"}:
-        number = re.search(r"\\b(?:DL|licen[cs]e)(?:\\s*(?:no\\.?|number))?\\s*[:#-]\\s*([A-Z0-9/-]{{8,25}})", text, re.I)
+        number = re.search(r"\b(?:DL|licen[cs]e)(?:\s*(?:no\.?|number))?\s*[:#-]\s*([A-Z0-9/-]{8,25})", text, re.I)
         if number:
             fields["license_number"] = number.group(1).upper()
-        expiry = re.search(r"(?:valid\\s*(?:till|through|until)|expiry|expires?\\s*on)\\s*[:#-]?\\s*" + DATE_RE, text, re.I)
+        expiry = re.search(r"(?:valid\s*(?:till|through|until)|expiry|expires?\s*on)\s*[:#-]?\s*" + DATE_RE, text, re.I)
         if expiry and (parsed := _date_iso(expiry.group(1))):
             fields["valid_until"] = parsed
-        category = re.search(r"(?:vehicle\\s*class|class)\\s*[:#-]\\s*([A-Z0-9, /-]{{2,30}})", text, re.I)
+        category = re.search(r"(?:vehicle\s*class|class)\s*[:#-]\s*([A-Z0-9, /-]{2,30})", text, re.I)
         if category:
             fields["vehicle_class"] = category.group(1).strip().upper()
     elif doc_type == "REPAIR_ESTIMATE":
@@ -107,12 +107,12 @@ def parse_document_fields(doc_type: str, text: str) -> dict[str, Any]:
             fields["line_items"] = items
         if total := TOTAL_RE.search(text):
             fields["quoted_total_inr"] = _decimal_string(total.group(1))
-        if gst := re.search(r"GST\\s*(?:@\\s*\\d+(?:\\.\\d+)?%?)?\\s*[:=-]?\\s*(?:INR|RS\\.?|₹)?\\s*([0-9][0-9,]*(?:\\.\\d{{1,2}})?)", text, re.I):
+        if gst := re.search(r"GST\s*(?:@\s*\d+(?:\.\d+)?%?)?\s*[:=-]?\s*(?:INR|RS\.?|₹)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)", text, re.I):
             fields["gst_as_printed_inr"] = _decimal_string(gst.group(1))
     elif doc_type == "FIR":
-        fir = re.search(r"FIR\\s*(?:no\\.?|number)\\s*[:#-]\\s*([A-Z0-9/-]{{3,40}})", text, re.I)
-        station = re.search(r"(?:police\\s*station|P\\.S\\.)\\s*[:#-]\\s*([A-Za-z0-9 ._-]{{2,80}})", text, re.I)
-        incident = re.search(r"(?:incident\\s*date|date\\s*of\\s*incident)\\s*[:#-]?\\s*" + DATE_RE, text, re.I)
+        fir = re.search(r"FIR\s*(?:no\.?|number)\s*[:#-]\s*([A-Z0-9/-]{3,40})", text, re.I)
+        station = re.search(r"(?:police\s*station|P\.S\.)\s*[:#-]\s*([A-Za-z0-9 ._-]{2,80})", text, re.I)
+        incident = re.search(r"(?:incident\s*date|date\s*of\s*incident)\s*[:#-]?\s*" + DATE_RE, text, re.I)
         if fir:
             fields["fir_number"] = fir.group(1).strip()
         if station:
@@ -131,14 +131,14 @@ class HeuristicFallbackOCRProvider:
                 from pypdf import PdfReader
                 reader = PdfReader(io.BytesIO(content), strict=False)
                 pages = len(reader.pages)
-                text = "\\n".join(page.extract_text() or "" for page in reader.pages)
+                text = "\n".join(page.extract_text() or "" for page in reader.pages)
             except Exception as exc:
                 warnings.append(f"PDF text extraction unavailable ({type(exc).__name__}).")
         if not text:
             text = content.decode("utf-8", errors="ignore")
         fields = parse_document_fields(doc_type, text)
         if doc_type == "REPAIR_ESTIMATE" and "quoted_total_inr" not in fields:
-            hint = re.search(r"(?:INR|RS\\.?|₹)[ _-]*([0-9][0-9,]*(?:\\.\\d{{1,2}})?)", filename, re.I)
+            hint = re.search(r"(?:INR|RS\.?|₹)[ _-]*([0-9][0-9,]*(?:\.\d{1,2})?)", filename, re.I)
             if hint:
                 fields["quoted_total_inr"] = _decimal_string(hint.group(1))
                 warnings.append("Quoted total inferred from filename only; no itemized evidence was verified.")
@@ -167,7 +167,7 @@ class LocalTesseractOCRProvider:
                 images = convert_from_bytes(content, first_page=1, last_page=10)
             else:
                 images = [Image.open(io.BytesIO(content)).convert("RGB")]
-            text = "\\n".join(pytesseract.image_to_string(img) for img in images)
+            text = "\n".join(pytesseract.image_to_string(img) for img in images)
             return OCRResult(
                 raw_text=text[:100_000], structured_fields=parse_document_fields(doc_type, text),
                 confidence=0.62 if text.strip() else 0.1, provider_name="local-tesseract",
