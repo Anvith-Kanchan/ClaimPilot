@@ -577,6 +577,144 @@ def notify_customer(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _workflow_tool_audit(ctx: ToolContext, event_type: str, payload: dict[str, Any]) -> None:
+    if ctx.repo is not None:
+        ctx.repo.append_audit(
+            claim_id=ctx.claim.get("id"), actor_id=None, actor_role="SYSTEM",
+            event_type=event_type, payload=payload, trace_id=ctx.trace_id,
+        )
+
+
+def request_missing_docs(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
+    """Send a targeted bilingual in-app nudge for missing mandatory documents."""
+    missing = list(ctx.step_outputs.get("doc_extraction", {}).get("missing_docs") or [])
+    requested = params.get("document_types")
+    if isinstance(requested, list):
+        missing = [doc for doc in missing if doc in requested]
+    language = str(ctx.claim.get("language", "en")).lower()
+    if language == "hi":
+        title = "दावे के लिए अतिरिक्त दस्तावेज़ आवश्यक हैं"
+        body = "कृपया आगे की प्रक्रिया के लिए ये दस्तावेज़ अपलोड करें: " + ", ".join(missing)
+    else:
+        title = "Additional claim documents required"
+        body = "Please upload these documents so we can continue processing: " + ", ".join(missing)
+    if missing and ctx.repo is not None:
+        ctx.repo.add_notification(
+            claim_id=ctx.claim["id"], user_id=ctx.claim["customer_id"],
+            language=language, title=title, body=body,
+        )
+    result = {"requested_documents": missing, "delivered": bool(missing)}
+    _workflow_tool_audit(ctx, "MISSING_DOCUMENT_NUDGE_REQUESTED", result)
+    return {**result, "confidence": 1.0}
+
+
+def flag_fraud_siu(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
+    """Persist an SIU escalation and urgent priority without deciding the claim."""
+    reason = str(params.get("reason") or "Rule-based investigation signal")[:500]
+    row = None
+    if ctx.repo is not None:
+        row = ctx.repo.create_claim_escalation(
+            claim_id=ctx.claim["id"], escalation_type="SIU",
+            priority="URGENT", reason=reason, trace_id=ctx.trace_id,
+        )
+        ctx.repo.update_claim(ctx.claim["id"], {"priority": "URGENT"})
+    result = {
+        "escalation_id": row.get("id") if row else None,
+        "queue": "SPECIAL_INVESTIGATION_UNIT", "priority": "URGENT",
+        "reason": reason, "requires_human_investigation": True, "created": True,
+    }
+    _workflow_tool_audit(ctx, "FRAUD_SIU_ESCALATION_CREATED", result)
+    return {**result, "confidence": 0.95}
+
+
+def assign_senior_surveyor(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
+    """Create a human assignment request to the senior surveyor queue."""
+    reason = str(params.get("reason") or "High-value or complex damage assessment")[:500]
+    row = None
+    if ctx.repo is not None:
+        row = ctx.repo.create_claim_assignment(
+            claim_id=ctx.claim["id"], queue="SENIOR_SURVEYOR",
+            reason=reason, trace_id=ctx.trace_id,
+        )
+    result = {
+        "assignment_id": row.get("id") if row else None,
+        "queue": "SENIOR_SURVEYOR", "reason": reason,
+        "status": "PENDING_ASSIGNMENT", "human_assignment_required": True,
+    }
+    _workflow_tool_audit(ctx, "SENIOR_SURVEYOR_ASSIGNMENT_REQUESTED", result)
+    return {**result, "confidence": 1.0}
+
+
+def check_glass_fast_track(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
+    """Evaluate a glass fast-track candidate; human approval is always required."""
+    zones = list(ctx.step_outputs.get("intake", {}).get("detected_zones")
+                 or ctx.claim.get("damaged_zones") or [])
+    settlement = ctx.step_outputs.get("assessment", {}).get("settlement", {}).get("net_payable_estimate")
+    threshold = Decimal(str(params.get("max_amount_inr", "15000")))
+    try:
+        amount = Decimal(str(settlement))
+    except Exception:
+        amount = None
+    glass_only = bool(zones) and set(zones).issubset({"windshield", "glass"})
+    candidate = bool(glass_only and amount is not None and amount <= threshold)
+    result = {
+        "eligible_candidate": candidate, "glass_only": glass_only,
+        "estimated_amount_inr": str(amount) if amount is not None else None,
+        "threshold_inr": str(threshold), "human_approval_required": True,
+    }
+    _workflow_tool_audit(ctx, "GLASS_FAST_TRACK_EVALUATED", result)
+    return {**result, "confidence": 0.95}
+
+
+def log_compliance_note(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
+    """Persist a structured compliance annotation."""
+    note = {
+        "reference": str(params.get("reference") or "CLAIMPILOT_REVIEW")[:100],
+        "category": str(params.get("category") or "PROCESS_CONTROL")[:80],
+        "note": str(params.get("note") or "Workflow compliance checkpoint")[:1000],
+    }
+    row = None
+    if ctx.repo is not None:
+        row = ctx.repo.create_compliance_note(
+            claim_id=ctx.claim["id"], reference=note["reference"],
+            category=note["category"], note=note["note"], trace_id=ctx.trace_id,
+        )
+    result = {**note, "note_id": row.get("id") if row else None, "recorded": True,
+              "human_review_required": True}
+    _workflow_tool_audit(ctx, "COMPLIANCE_NOTE_RECORDED", result)
+    return {**result, "confidence": 1.0}
+
+
+WORKFLOW_TOOL_CATALOG: list[dict[str, Any]] = [
+    {"name": "intake_extract", "category": "intake", "description": "Extract incident attributes from FNOL.",
+     "inputs": ["claim.incident_description"], "outputs": ["intake.incident_type", "intake.detected_zones", "intake.language"], "params_schema": {}},
+    {"name": "verify_policy", "category": "policy", "description": "Deterministically verify policy dates and coverage.",
+     "inputs": ["policy", "claim.incident_date"], "outputs": ["policy_check.eligible", "policy_check.reason"], "params_schema": {}},
+    {"name": "extract_documents", "category": "documents", "description": "Extract documents and identify missing evidence.",
+     "inputs": ["claim.documents"], "outputs": ["doc_extraction.missing_docs", "doc_extraction.policy_mismatches"], "params_schema": {}},
+    {"name": "analyze_evidence", "category": "evidence", "description": "Validate photos, duplicates, quality and damage zones.",
+     "inputs": ["claim.damage_photos"], "outputs": ["evidence.near_duplicate_photo_detected", "evidence.vision_detected_zones"], "params_schema": {}},
+    {"name": "assess_damage", "category": "assessment", "description": "Calculate a provisional estimate using deterministic IRDAI rules.",
+     "inputs": ["policy_check", "doc_extraction", "evidence"], "outputs": ["assessment.settlement.net_payable_estimate"], "params_schema": {}},
+    {"name": "route_claim", "category": "routing", "description": "Recommend a non-terminal processing route.",
+     "inputs": ["assessment"], "outputs": ["routing.next_status", "routing.reasons"], "params_schema": {"manual_review_threshold_inr": "decimal"}},
+    {"name": "checker_verify", "category": "governance", "description": "Independently verify processing and governance invariants.",
+     "inputs": ["policy_check", "doc_extraction", "evidence", "assessment", "routing"], "outputs": ["checker.verdict"], "params_schema": {}},
+    {"name": "notify_customer", "category": "communication", "description": "Send a localized claim progress update.",
+     "inputs": ["routing", "doc_extraction"], "outputs": ["notify.delivered"], "params_schema": {}},
+    {"name": "request_missing_docs", "category": "communication", "description": "Send a targeted bilingual missing-document nudge.",
+     "inputs": ["doc_extraction.missing_docs"], "outputs": ["missing_doc_nudge.requested_documents"], "params_schema": {"document_types": "string[]"}},
+    {"name": "flag_fraud_siu", "category": "investigation", "description": "Create an SIU escalation and raise queue priority.",
+     "inputs": ["intake", "doc_extraction", "evidence"], "outputs": ["siu_escalation.queue", "siu_escalation.priority"], "params_schema": {"reason": "string"}},
+    {"name": "assign_senior_surveyor", "category": "assignment", "description": "Request human assignment to the senior surveyor queue.",
+     "inputs": ["assessment"], "outputs": ["senior_surveyor.status"], "params_schema": {"reason": "string"}},
+    {"name": "check_glass_fast_track", "category": "routing", "description": "Evaluate a glass-only candidate; never approves a claim.",
+     "inputs": ["intake", "assessment"], "outputs": ["glass_fast_track.eligible_candidate"], "params_schema": {"max_amount_inr": "decimal"}},
+    {"name": "log_compliance_note", "category": "compliance", "description": "Write a structured compliance annotation.",
+     "inputs": ["claim", "workflow"], "outputs": ["compliance_note.recorded"], "params_schema": {"reference": "string", "category": "string", "note": "string"}},
+]
+
+
 ToolFn = Callable[[ToolContext, dict[str, Any]], dict[str, Any]]
 
 TOOL_REGISTRY: dict[str, ToolFn] = {
@@ -588,6 +726,11 @@ TOOL_REGISTRY: dict[str, ToolFn] = {
     "route_claim": route_claim,
     "checker_verify": checker_verify,
     "notify_customer": notify_customer,
+    "request_missing_docs": request_missing_docs,
+    "flag_fraud_siu": flag_fraud_siu,
+    "assign_senior_surveyor": assign_senior_surveyor,
+    "check_glass_fast_track": check_glass_fast_track,
+    "log_compliance_note": log_compliance_note,
 }
 
 # Backward-compatible aliases
@@ -610,4 +753,9 @@ TOOL_STATE_KEYS: dict[str, str] = {
     "route_claim": "routing",
     "checker_verify": "checker",
     "notify_customer": "notify",
+    "request_missing_docs": "missing_doc_nudge",
+    "flag_fraud_siu": "siu_escalation",
+    "assign_senior_surveyor": "senior_surveyor",
+    "check_glass_fast_track": "glass_fast_track",
+    "log_compliance_note": "compliance_note",
 }

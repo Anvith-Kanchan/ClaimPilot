@@ -438,6 +438,43 @@ class ClaimPilotRepository:
             )
         return [self._hydrate_document(row) for row in rows if row]  # type: ignore[misc]
 
+    # --- Workflow escalation, assignment and compliance records ---
+    def create_claim_escalation(
+        self, *, claim_id: str, escalation_type: str, priority: str, reason: str, trace_id: str
+    ) -> dict[str, Any]:
+        eid = new_id("esc")
+        self.db.execute(
+            """INSERT INTO claim_escalations
+               (id, claim_id, escalation_type, priority, reason, status, trace_id, created_at)
+               VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?)""",
+            (eid, claim_id, escalation_type, priority, reason, trace_id, utc_now_iso()),
+        )
+        return self.db.fetchone("SELECT * FROM claim_escalations WHERE id = ?", (eid,)) or {}
+
+    def create_claim_assignment(
+        self, *, claim_id: str, queue: str, reason: str, trace_id: str
+    ) -> dict[str, Any]:
+        aid = new_id("asg")
+        self.db.execute(
+            """INSERT INTO claim_assignments
+               (id, claim_id, queue, reason, status, trace_id, created_at)
+               VALUES (?, ?, ?, ?, 'PENDING_ASSIGNMENT', ?, ?)""",
+            (aid, claim_id, queue, reason, trace_id, utc_now_iso()),
+        )
+        return self.db.fetchone("SELECT * FROM claim_assignments WHERE id = ?", (aid,)) or {}
+
+    def create_compliance_note(
+        self, *, claim_id: str, reference: str, category: str, note: str, trace_id: str
+    ) -> dict[str, Any]:
+        nid = new_id("cmp")
+        self.db.execute(
+            """INSERT INTO claim_compliance_notes
+               (id, claim_id, reference, category, note, trace_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (nid, claim_id, reference, category, note, trace_id, utc_now_iso()),
+        )
+        return self.db.fetchone("SELECT * FROM claim_compliance_notes WHERE id = ?", (nid,)) or {}
+
     # --- Workflow Runs & Step Runs ---
     def create_workflow_run(
         self,
