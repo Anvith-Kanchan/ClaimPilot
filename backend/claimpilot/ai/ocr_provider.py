@@ -73,11 +73,21 @@ def parse_document_fields(doc_type: str, text: str) -> dict[str, Any]:
         reg = REG_RE.search(text.upper())
         if reg:
             fields["vehicle_reg_no"] = re.sub(r"\s+", "", reg.group(0))
-        for label, key in (("chassis", "chassis_no"), (r"owner(?:\s+name)?", "owner_name"),
-                           ("make", "vehicle_make"), ("model", "vehicle_model")):
-            match = re.search(rf"\b{label}\s*(?:no\.?\s*)?[:#-]\s*([A-Za-z0-9 ._-]{3,80})", text, re.I)
-            if match:
-                fields[key] = match.group(1).strip()
+        chassis = re.search(r"\bchassis\s*(?:no\.?\s*)?[:#-]\s*([A-Z0-9-]{8,25})\b", text, re.I)
+        owner = re.search(
+            r"\bowner(?:\s+name)?\s*[:#-]\s*([A-Za-z][A-Za-z .'-]{2,80}?)(?=\s+(?:make|model|year|mfg)\s*[:#-]|$)",
+            text, re.I,
+        )
+        make = re.search(r"\bmake\s*[:#-]\s*([A-Za-z0-9 ._-]{2,50}?)(?=\s+(?:model|year|mfg)\s*[:#-]|$)", text, re.I)
+        model = re.search(r"\bmodel\s*[:#-]\s*([A-Za-z0-9 ._-]{2,50}?)(?=\s+(?:year|mfg)\s*[:#-]|$)", text, re.I)
+        if chassis:
+            fields["chassis_no"] = chassis.group(1).strip().upper()
+        if owner:
+            fields["owner_name"] = owner.group(1).strip()
+        if make:
+            fields["vehicle_make"] = make.group(1).strip()
+        if model:
+            fields["vehicle_model"] = model.group(1).strip()
         year = re.search(r"\b(?:year|mfg(?:\.? year)?)\s*[:#-]\s*(20\d{2})\b", text, re.I)
         if year:
             fields["vehicle_year"] = int(year.group(1))

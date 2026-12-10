@@ -96,7 +96,6 @@ def extract_document_evidence(ctx: Any, required_docs: list[str]) -> dict[str, A
                         doc_warnings.append("Driving licence was expired on the incident date.")
                 except ValueError:
                     doc_warnings.append("Driving licence expiry date could not be parsed.")
-            extracted.setdefault("dl_status", "NOT_VERIFIED")
         elif doc_type == DocumentType.REPAIR_ESTIMATE.value:
             if extracted.get("quoted_total_inr") is not None:
                 # A quoted total is retained for display only. It is not apportioned

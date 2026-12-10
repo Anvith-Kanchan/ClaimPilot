@@ -293,6 +293,7 @@ class WorkflowEngine:
                             step_outputs=copy.deepcopy(state),
                             settings=self.settings,
                             repo=self.repo,
+                            storage=getattr(self, "storage", None),
                             trace_id=trace_id,
                             simulate_failures=sim_map,
                             current_step_id=step.id,
