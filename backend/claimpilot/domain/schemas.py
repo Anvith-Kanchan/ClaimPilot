@@ -126,6 +126,11 @@ class EvidenceReportOutput(BaseModel):
     evidence_complete: bool
     confidence: float = Field(ge=0.0, le=1.0)
     notes: list[str] = Field(default_factory=list)
+    near_duplicate_photo_detected: bool = False
+    near_duplicate_matches: list[dict[str, Any]] = Field(default_factory=list)
+    vision_detected_zones: list[str] = Field(default_factory=list)
+    claim_zone_discrepancies: list[str] = Field(default_factory=list)
+    low_quality_document_ids: list[str] = Field(default_factory=list)
 
 
 class DamageLineItemInput(BaseModel):
@@ -158,6 +163,7 @@ class AssessmentOutput(BaseModel):
     line_items: list[DamageLineItemInput]
     settlement: SettlementBreakdown
     confidence: float = Field(ge=0.0, le=1.0)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class RoutingOutput(BaseModel):

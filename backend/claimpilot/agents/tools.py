@@ -26,6 +26,7 @@ from claimpilot.agents.bilingual import (
     intake_acknowledgment,
     status_notification,
 )
+from claimpilot.agents.intelligence import assess_claim_damage, analyze_photo_evidence, extract_document_evidence
 from claimpilot.domain.enums import (
     CheckerVerdict,
     ClaimStatus,
@@ -82,6 +83,7 @@ class ToolContext:
     simulate_failures: dict[str, int] = field(default_factory=dict)
     current_step_id: str | None = None
     _sim_lock: threading.Lock = field(default_factory=threading.Lock)
+    storage: Any = None
 
     @property
     def state(self) -> dict[str, Any]:
@@ -240,201 +242,24 @@ def verify_policy(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
 def extract_documents(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
     ctx.consume_simulated_failure("extract_documents")
     intake = ctx.step_outputs.get("intake", {})
-    incident_type = intake.get("incident_type", ctx.claim.get("incident_type", "collision"))
-    third_party = bool(intake.get("third_party_involved", ctx.claim.get("third_party_involved", False)))
-    police_needed = bool(intake.get("police_report_needed", False))
-
-    required_docs = _required_docs_for_claim(
-        incident_type=incident_type,
-        third_party_involved=third_party,
-        police_report_needed=police_needed,
+    required = _required_docs_for_claim(
+        incident_type=intake.get("incident_type", ctx.claim.get("incident_type", "collision")),
+        third_party_involved=bool(intake.get("third_party_involved", ctx.claim.get("third_party_involved", False))),
+        police_report_needed=bool(intake.get("police_report_needed", False)),
     )
-
-    uploaded_types: set[str] = set()
-    extracted_docs: list[dict[str, Any]] = []
-    warnings: list[str] = []
-    repair_estimate_amount: Decimal | None = None
-
-    for doc in ctx.documents:
-        dtype = str(doc.get("doc_type", ""))
-        uploaded_types.add(dtype)
-        fname = str(doc.get("original_filename", ""))
-        extracted = dict(doc.get("extracted_data") or {})
-
-        if dtype == DocumentType.RC.value:
-            reg_match = REG_NO_RE.search(fname.upper())
-            extracted.setdefault("vehicle_reg_no", reg_match.group(0) if reg_match else ctx.policy.get("vehicle_reg_no"))
-        elif dtype == DocumentType.DRIVING_LICENSE.value:
-            extracted.setdefault("dl_status", "VALID_LMV")
-        elif dtype == DocumentType.REPAIR_ESTIMATE.value:
-            amt_match = INR_AMOUNT_RE.search(fname)
-            if amt_match:
-                repair_estimate_amount = Decimal(amt_match.group(1).replace(",", ""))
-                extracted["quoted_total_inr"] = str(q2(repair_estimate_amount))
-            elif extracted.get("quoted_total_inr"):
-                repair_estimate_amount = Decimal(str(extracted["quoted_total_inr"]))
-
-        extracted_docs.append(
-            {
-                "document_id": doc.get("id"),
-                "doc_type": dtype,
-                "original_filename": fname,
-                "extracted_fields": extracted,
-                "confidence": 0.91,
-            }
-        )
-
-    missing_docs = [d for d in required_docs if d not in uploaded_types]
-    if missing_docs:
-        warnings.append(f"Missing required documents: {', '.join(missing_docs)}")
-
-    return {
-        "required_docs": required_docs,
-        "uploaded_doc_types": sorted(uploaded_types),
-        "missing_docs": missing_docs,
-        "documents_extracted": extracted_docs,
-        "repair_estimate_amount": str(q2(repair_estimate_amount)) if repair_estimate_amount is not None else None,
-        "warnings": warnings,
-        "confidence": 0.92 if not missing_docs else 0.85,
-    }
+    return extract_document_evidence(ctx, required)
 
 
-# 4. Photo & Evidence Integrity Tool (including cross-claim SHA-256 duplicate detection)
+# 4. Photo & Evidence Integrity Tool
 def analyze_evidence(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
     ctx.consume_simulated_failure("analyze_evidence")
-    intake = ctx.step_outputs.get("intake", {})
-    detected_zones = list(intake.get("detected_zones") or ctx.claim.get("damaged_zones") or [])
-
-    photos = [d for d in ctx.documents if d.get("doc_type") == DocumentType.DAMAGE_PHOTO.value]
-    seen_hashes: dict[str, str] = {}
-    duplicate_matches: list[dict[str, Any]] = []
-    covered_zones: set[str] = set()
-
-    for photo in photos:
-        sha = str(photo.get("sha256_hash", ""))
-        pid = str(photo.get("id", ""))
-        if photo.get("damage_zone"):
-            covered_zones.add(str(photo["damage_zone"]))
-
-        if sha:
-            if sha in seen_hashes:
-                duplicate_matches.append(
-                    {
-                        "type": "within_claim",
-                        "document_id": pid,
-                        "matched_document_id": seen_hashes[sha],
-                        "sha256_hash": sha,
-                    }
-                )
-            else:
-                seen_hashes[sha] = pid
-
-            if ctx.repo is not None and hasattr(ctx.repo, "find_documents_by_hash"):
-                prior_docs = ctx.repo.find_documents_by_hash(sha, exclude_claim_id=ctx.claim.get("id"))
-                for match in prior_docs:
-                    duplicate_matches.append(
-                        {
-                            "type": "cross_claim",
-                            "document_id": pid,
-                            "matched_claim_id": match["claim_id"],
-                            "matched_document_id": match["id"],
-                            "sha256_hash": sha,
-                        }
-                    )
-
-    missing_zone_photos = [z for z in detected_zones if z not in covered_zones] if photos else list(detected_zones)
-    dup_detected = len(duplicate_matches) > 0
-    notes: list[str] = []
-    if dup_detected:
-        notes.append(f"Duplicate damage photograph hash detected across {len(duplicate_matches)} match(es).")
-    if not photos:
-        notes.append("No damage photographs uploaded yet.")
-
-    confidence = 0.90
-    if dup_detected:
-        confidence = 0.40
-    elif not photos:
-        confidence = 0.76
-
-    report = EvidenceReportOutput(
-        total_photos=len(photos),
-        unique_photos=len(seen_hashes),
-        duplicate_count=len(duplicate_matches),
-        duplicate_hash_detected=dup_detected,
-        duplicate_matches=duplicate_matches,
-        covered_zones=sorted(covered_zones),
-        missing_zone_photos=missing_zone_photos,
-        evidence_complete=len(photos) > 0 and not dup_detected,
-        confidence=confidence,
-        notes=notes,
-    )
-    return report.model_dump(mode="json")
+    return analyze_photo_evidence(ctx)
 
 
 # 5. Deterministic Damage Assessment & IRDAI Settlement Calculator
 def assess_damage(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
     ctx.consume_simulated_failure("assess_damage")
-    intake = ctx.step_outputs.get("intake", {})
-    policy_check = ctx.step_outputs.get("policy_check", {})
-    doc_check = ctx.step_outputs.get("doc_extraction", {})
-
-    detected_zones = list(intake.get("detected_zones") or ctx.claim.get("damaged_zones") or ["front_bumper"])
-    line_items: list[DamageLineItemInput] = []
-    source: str = "zone_benchmark"
-
-    quoted_total = doc_check.get("repair_estimate_amount")
-    if quoted_total is not None:
-        source = "repair_estimate"
-        total_dec = Decimal(str(quoted_total))
-        parts_share = q2(total_dec * Decimal("0.75"))
-        labor_share = q2(total_dec - parts_share)
-        line_items.append(
-            DamageLineItemInput(
-                zone=detected_zones[0] if detected_zones else "general",
-                part_name="Garage Quoted Repair Parts",
-                category=PartCategory.METAL,
-                parts_cost=parts_share,
-                labor_cost=labor_share,
-            )
-        )
-    else:
-        for z in detected_zones:
-            part_name, cat, parts_cost, labor_cost = ZONE_REPAIR_CATALOG.get(
-                z,
-                (f"{z.replace('_', ' ').title()} Repair", PartCategory.METAL, Decimal("12000.00"), Decimal("3000.00")),
-            )
-            line_items.append(
-                DamageLineItemInput(
-                    zone=z,
-                    part_name=part_name,
-                    category=cat,
-                    parts_cost=parts_cost,
-                    labor_cost=labor_cost,
-                )
-            )
-
-    incident_year = int(str(ctx.claim["incident_date"])[:4])
-    eligible = bool(policy_check.get("eligible", True))
-
-    settlement = calculate_irdai_settlement(
-        items=line_items,
-        engine_cc=int(ctx.policy["engine_cc"]),
-        vehicle_year=int(ctx.policy["vehicle_year"]),
-        incident_year=incident_year,
-        idv_amount=Decimal(str(ctx.policy["idv_amount"])),
-        zero_dep_addon=bool(ctx.policy.get("zero_dep_addon", False)),
-        consumables_addon=bool(ctx.policy.get("consumables_addon", False)),
-        voluntary_deductible=Decimal(str(ctx.policy.get("voluntary_deductible", "0.00"))),
-        eligible=eligible,
-    )
-
-    out = AssessmentOutput(
-        source=source,  # type: ignore[arg-type]
-        line_items=line_items,
-        settlement=settlement,
-        confidence=0.90 if source == "repair_estimate" else 0.86,
-    )
-    return out.model_dump(mode="json")
+    return assess_claim_damage(ctx)
 
 
 # 6. Deterministic Routing Tool (NEVER approves or rejects)
@@ -530,6 +355,32 @@ def checker_verify(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
                 message="Duplicate damage photograph SHA-256 hash detected. Suspected reused evidence; senior override required.",
             )
         )
+
+    for mismatch in doc_check.get("policy_mismatches", []):
+        findings.append(CheckerFinding(
+            code="RC_POLICY_MISMATCH", severity="BLOCK",
+            message=f"RC registration {mismatch.get('document_registration')} does not match policy vehicle {mismatch.get('policy_registration')}.",
+        ))
+    for expired in doc_check.get("expired_dl_documents", []):
+        findings.append(CheckerFinding(
+            code="EXPIRED_DRIVING_LICENSE", severity="BLOCK",
+            message=f"Driving licence expired on {expired.get('valid_until')} before the incident date.",
+        ))
+    if evidence.get("near_duplicate_photo_detected"):
+        findings.append(CheckerFinding(
+            code="NEAR_DUPLICATE_PHOTO_PHASH", severity="BLOCK",
+            message="Perceptually similar damage evidence was detected; fraud review is required.",
+        ))
+    if evidence.get("claim_zone_discrepancies"):
+        findings.append(CheckerFinding(
+            code="VISION_CLAIM_ZONE_DISCREPANCY", severity="WARNING",
+            message="Vision-suggested evidence zones differ from the customer's claimed damage zones.",
+        ))
+    if evidence.get("low_quality_document_ids"):
+        findings.append(CheckerFinding(
+            code="LOW_IMAGE_QUALITY", severity="WARNING",
+            message="One or more submitted damage photographs may be too small, blurred, over/under-exposed or unreadable.",
+        ))
 
     # 3. Independent policy re-verification
     incident_dt = date.fromisoformat(str(ctx.claim["incident_date"])[:10])

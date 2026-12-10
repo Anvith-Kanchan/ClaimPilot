@@ -347,6 +347,7 @@ class ClaimPilotRepository:
         if not row:
             return None
         row["extracted_data"] = _jload(row.pop("extracted_data_json", "{}"), {})
+        row["vision_analysis"] = _jload(row.pop("vision_analysis_json", None), None)
         return row
 
     def get_document(self, doc_id: str) -> dict[str, Any] | None:
@@ -390,6 +391,52 @@ class ClaimPilotRepository:
             (_jdump(extracted_data), float(confidence_score), validation_status, doc_id),
         )
         return self.get_document(doc_id)  # type: ignore[return-value]
+
+
+    def update_document_intelligence(
+        self,
+        doc_id: str,
+        *,
+        extracted_data: dict[str, Any] | None = None,
+        confidence_score: float | None = None,
+        validation_status: str | None = None,
+        phash: str | None = None,
+        ocr_provider: str | None = None,
+        vision_analysis: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        fields: list[str] = []
+        params: list[Any] = []
+        if extracted_data is not None:
+            fields.append("extracted_data_json = ?")
+            params.append(_jdump(extracted_data))
+        if confidence_score is not None:
+            fields.append("confidence_score = ?")
+            params.append(float(confidence_score))
+        if validation_status is not None:
+            fields.append("validation_status = ?")
+            params.append(validation_status)
+        if phash is not None or vision_analysis is not None:
+            fields.extend(["phash = ?", "vision_analysis_json = ?"])
+            params.extend([phash, _jdump(vision_analysis or {})])
+        if ocr_provider is not None:
+            fields.append("ocr_provider = ?")
+            params.append(ocr_provider)
+        if fields:
+            params.append(doc_id)
+            self.db.execute(f"UPDATE claim_documents SET {', '.join(fields)} WHERE id = ?", tuple(params))
+        return self.get_document(doc_id)
+
+    def list_documents_with_phash(self, *, exclude_claim_id: str | None = None) -> list[dict[str, Any]]:
+        if exclude_claim_id:
+            rows = self.db.fetchall(
+                "SELECT * FROM claim_documents WHERE phash IS NOT NULL AND claim_id != ? ORDER BY created_at ASC",
+                (exclude_claim_id,),
+            )
+        else:
+            rows = self.db.fetchall(
+                "SELECT * FROM claim_documents WHERE phash IS NOT NULL ORDER BY created_at ASC"
+            )
+        return [self._hydrate_document(row) for row in rows if row]  # type: ignore[misc]
 
     # --- Workflow Runs & Step Runs ---
     def create_workflow_run(

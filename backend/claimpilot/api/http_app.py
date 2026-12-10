@@ -56,6 +56,7 @@ class ClaimPilotWSGIApp:
         self.repo = ClaimPilotRepository(self.db)
         self.storage = LocalObjectStorage(self.settings.upload_dir)
         self.engine = WorkflowEngine(self.repo, self.settings, self.metrics)
+        self.engine.storage = self.storage
         if self.settings.redis_url:
             self.queue = RedisStreamWorkflowQueue(
                 self.settings.redis_url,

@@ -84,6 +84,13 @@ class Settings:
             str(Path(__file__).resolve().parents[2] / "frontend"),
         )
     )
+    ocr_provider: str = field(default_factory=lambda: _env("CLAIMPILOT_OCR_PROVIDER", default="heuristic").lower())
+    vision_provider: str = field(default_factory=lambda: _env("CLAIMPILOT_VISION_PROVIDER", default="local").lower())
+    ocr_api_url: str | None = field(default_factory=lambda: os.getenv("CLAIMPILOT_OCR_API_URL"))
+    vision_api_url: str | None = field(default_factory=lambda: os.getenv("CLAIMPILOT_VISION_API_URL"))
+    ai_api_key: str | None = field(
+        default_factory=lambda: os.getenv("CLAIMPILOT_AI_API_KEY") or os.getenv("CLAIMPILOT_LLM_API_KEY")
+    )
     execution_mode: str = field(default_factory=lambda: _env("CLAIMPILOT_EXECUTION_MODE", default="sync").lower())
     redis_stream_name: str = field(
         default_factory=lambda: _env("CLAIMPILOT_REDIS_STREAM", default="claimpilot:workflow:jobs")
