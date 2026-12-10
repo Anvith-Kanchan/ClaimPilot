@@ -60,3 +60,7 @@ jobs:
           TEST_POSTGRES_URL: postgresql://claimpilot:claimpilot-test@127.0.0.1:5432/claimpilot_test
           TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: python -m pytest -v -m redis tests/test_redis_worker_integration.py
+      - name: Gate 3 - OCR and image intelligence
+        env:
+          PYTHONPATH: backend
+        run: python -m pytest -v tests/test_ocr_and_vision.py

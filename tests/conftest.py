@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 from decimal import Decimal
+from PIL import Image, ImageDraw
 from pathlib import Path
 from typing import Any
 
@@ -75,11 +76,25 @@ def admin_headers(client: Client) -> dict[str, str]:
 
 
 def sample_jpeg_bytes(seed: bytes = b"demo") -> bytes:
-    return b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" + seed + b"\xff\xd9"
+    # Valid deterministic image content is required for pHash and quality analysis.
+    import hashlib
+    digest = hashlib.sha256(seed).digest()
+    image = Image.new("RGB", (320, 240), (128, 128, 128))
+    draw = ImageDraw.Draw(image)
+    x1, y1 = 35 + digest[0] % 25, 35 + digest[1] % 25
+    draw.rectangle((x1, y1, x1 + 155, y1 + 90), fill=(220, 220, 220), outline=(0, 0, 0), width=9)
+    draw.line((20 + digest[2] % 20, 190, 285, 115 + digest[3] % 40), fill=(0, 0, 0), width=10)
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=92)
+    return buffer.getvalue()
 
 
 def sample_png_bytes(seed: bytes = b"demo") -> bytes:
-    return b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + seed
+    image = Image.new("RGB", (200, 160), (128, 128, 128))
+    ImageDraw.Draw(image).rectangle((25, 25, 150, 120), fill=(220, 220, 220), outline=(0, 0, 0), width=7)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 def sample_pdf_bytes(seed: bytes = b"demo") -> bytes:

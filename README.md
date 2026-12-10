@@ -44,6 +44,14 @@ When Redis is configured, claim submission, document uploads and manual retries 
 
 Workers use Redis Streams consumer groups, DB-backed leases and heartbeats, per-wave checkpoints, idle-message reclamation and a dead-letter stream. SQLite plus synchronous execution remains the default when Redis is not configured.
 
+## OCR and image evidence analysis
+
+The offline default extracts embedded PDF text with pypdf and applies a bounded field parser. The optional local OCR provider adds Tesseract for scanned files. Local image analysis validates decoding/dimensions, records basic quality signals and computes perceptual hashes for near-duplicate detection; it intentionally does not claim to identify damage zones. A configured multimodal endpoint may suggest damaged parts/zones for human review.
+
+Set `CLAIMPILOT_OCR_PROVIDER=local` for local OCR, or `CLAIMPILOT_OCR_PROVIDER=cloud` with `CLAIMPILOT_OCR_API_URL` and `CLAIMPILOT_AI_API_KEY` for the JSON document endpoint. Set `CLAIMPILOT_VISION_PROVIDER=cloud` with `CLAIMPILOT_VISION_API_URL` and the same key for multimodal image inspection. Responses are Pydantic-validated and the providers fall back to local/offline analysis on errors. The OCR extra requires system Tesseract/Poppler for scanned PDFs.
+
+OCR/Vision only extract evidence candidates. **Every rupee calculation remains in `domain/irdai_rules.py`**. A repair quote total without itemized parts/labour is not split into invented values or used as a payout input.
+
 ## Optional extras
 - OCR: pip install -e ".[ocr]" (also requires system Tesseract/Poppler for scanned files).
 - Development: pip install -e ".[dev]".
