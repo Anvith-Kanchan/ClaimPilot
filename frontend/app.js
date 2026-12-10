@@ -160,6 +160,13 @@
     claims: [],
     selectedClaimId: null,
     documentPreviewUrl: null,
+    workflowSpec: null,
+    workflowTools: [],
+    workflowToolCatalogFields: [],
+    workflowSelectedStepId: null,
+    workflowInvalidStepIds: [],
+    workflowSimulation: null,
+    workflowDragActive: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -222,6 +229,7 @@
     loadPolicies();
     loadClaims();
     if (user.role === "ADMIN" || user.role === "HANDLER") loadWorkflows();
+    if (user.role === "ADMIN") loadWorkflowToolCatalog();
   }
 
   function renderRoleUI() {
@@ -514,6 +522,420 @@
     }
   }
 
+
+  // --- Visual workflow DAG studio (vanilla DOM/SVG; no build dependency) ---
+  const workflowScenarios = {
+    collision: {
+      intake: { incident_type: "collision", detected_zones: ["front_bumper"], language: "en" },
+      policy_check: { eligible: true },
+      doc_extraction: { missing_docs: [], repair_estimate_amount: "25000" },
+      evidence: { near_duplicate_photo_detected: false },
+      assessment: { settlement: { net_payable_estimate: "25000.00" }, confidence: 0.91 },
+      routing: { next_status: "AWAITING_REVIEW" },
+    },
+    engine: {
+      intake: { incident_type: "collision", detected_zones: ["engine_bay"], language: "en" },
+      policy_check: { eligible: true },
+      doc_extraction: { missing_docs: [], repair_estimate_amount: "120000" },
+      evidence: { near_duplicate_photo_detected: false },
+      assessment: { settlement: { net_payable_estimate: "120000.00" }, confidence: 0.88 },
+      routing: { next_status: "AWAITING_REVIEW" },
+    },
+    theft: {
+      intake: { incident_type: "theft", detected_zones: [], language: "en" },
+      policy_check: { eligible: true },
+      doc_extraction: { missing_docs: ["FIR"], repair_estimate_amount: null },
+      evidence: { near_duplicate_photo_detected: false },
+      assessment: { settlement: { net_payable_estimate: "0.00" }, confidence: 0.84 },
+      routing: { next_status: "DOCS_REQUIRED" },
+    },
+    expired: {
+      intake: { incident_type: "collision", detected_zones: ["front_bumper"], language: "en" },
+      policy_check: { eligible: false, reason: "Policy expired at incident date." },
+      doc_extraction: { missing_docs: [], repair_estimate_amount: "25000" },
+      evidence: { near_duplicate_photo_detected: false },
+      assessment: { settlement: { net_payable_estimate: "0.00" }, confidence: 0.95 },
+      routing: { next_status: "AWAITING_REVIEW" },
+    },
+  };
+
+  function workflowSpecFromServer(value) {
+    const copy = JSON.parse(JSON.stringify(value || {}));
+    (copy.steps || []).forEach((step) => {
+      step.branch_mode = step.branch_mode || "ALL_DEPS_SUCCEED";
+      step.params = step.params || {};
+      step.depends_on = step.depends_on || [];
+      step.retry_policy = step.retry_policy || { max_attempts: 3, backoff_multiplier: 2 };
+    });
+    return copy;
+  }
+
+  function workflowNodePositions() {
+    const spec = state.workflowSpec;
+    const positions = new Map();
+    if (!spec) return positions;
+    const byId = new Map(spec.steps.map((step) => [step.id, step]));
+    const depth = new Map();
+    function findDepth(step, stack) {
+      if (depth.has(step.id)) return depth.get(step.id);
+      if (stack.has(step.id)) return 0;
+      stack.add(step.id);
+      const parentDepths = (step.depends_on || []).map((id) => findDepth(byId.get(id) || { id: id, depends_on: [] }, stack));
+      const value = parentDepths.length ? Math.max.apply(null, parentDepths) + 1 : 0;
+      stack.delete(step.id);
+      depth.set(step.id, value);
+      return value;
+    }
+    spec.steps.forEach((step) => findDepth(step, new Set()));
+    const rows = new Map();
+    spec.steps.forEach((step) => {
+      const wave = depth.get(step.id) || 0;
+      const row = rows.get(wave) || 0;
+      rows.set(wave, row + 1);
+      const saved = step.ui_position || {};
+      positions.set(step.id, {
+        x: Number.isFinite(saved.x) ? saved.x : 36 + wave * 245,
+        y: Number.isFinite(saved.y) ? saved.y : 34 + row * 142,
+      });
+    });
+    return positions;
+  }
+
+  function setWorkflowBanner(message, kind) {
+    const banner = $("workflowValidationBanner");
+    banner.textContent = message;
+    banner.className = "workflow-validation workflow-validation-" + (kind || "neutral");
+  }
+
+  function renderWorkflowCanvas() {
+    const spec = state.workflowSpec;
+    if (!spec) return;
+    const positions = workflowNodePositions();
+    const values = Array.from(positions.values());
+    const width = Math.max(950, ...values.map((p) => p.x + 230)) + 40;
+    const height = Math.max(500, ...values.map((p) => p.y + 130)) + 40;
+    $("workflowCanvas").style.width = width + "px";
+    $("workflowCanvas").style.height = height + "px";
+    const svg = $("workflowEdges");
+    svg.setAttribute("width", String(width));
+    svg.setAttribute("height", String(height));
+    const paths = [];
+    spec.steps.forEach((step) => {
+      (step.depends_on || []).forEach((dependency) => {
+        const from = positions.get(dependency);
+        const to = positions.get(step.id);
+        if (!from || !to) return;
+        const x1 = from.x + 190;
+        const y1 = from.y + 48;
+        const x2 = to.x;
+        const y2 = to.y + 48;
+        const curve = Math.max(48, (x2 - x1) * .45);
+        paths.push('<path class="workflow-edge" d="M ' + x1 + " " + y1 + " C " +
+          (x1 + curve) + " " + y1 + ", " + (x2 - curve) + " " + y2 + ", " + x2 + " " + y2 + '"></path>');
+        if (step.condition) {
+          paths.push('<text class="workflow-edge-label" x="' + ((x1 + x2) / 2) + '" y="' + ((y1 + y2) / 2 - 8) + '">IF</text>');
+        }
+      });
+    });
+    svg.innerHTML = paths.join("");
+    $("workflowNodes").innerHTML = spec.steps.map((step) => {
+      const position = positions.get(step.id);
+      const selected = state.workflowSelectedStepId === step.id;
+      const invalid = state.workflowInvalidStepIds.includes(step.id);
+      const simulation = state.workflowSimulation && state.workflowSimulation[step.id];
+      const className = [
+        "workflow-node",
+        selected ? "is-selected" : "",
+        invalid ? "has-error" : "",
+        simulation === "WOULD_RUN" ? "node-would-run" : "",
+        simulation === "WOULD_SKIP" ? "node-would-skip" : "",
+      ].filter(Boolean).join(" ");
+      const gate = step.condition ? "CONDITIONAL" : "UNCONDITIONAL";
+      const node = '<button type="button" class="' + className + '" data-step-id="' + escapeHtml(step.id) +
+        '" style="left:' + position.x + "px;top:" + position.y + 'px" aria-pressed="' + String(selected) + '">' +
+        '<span class="workflow-node-topline"><span class="workflow-node-kind">' + escapeHtml(step.tool) +
+        '</span><span class="workflow-node-retry">×' + (step.retry_policy?.max_attempts || 3) + '</span></span>' +
+        '<strong>' + escapeHtml(step.name) + '</strong><span class="workflow-node-id">' + escapeHtml(step.id) +
+        '</span><span class="workflow-node-gate">' + gate + " · " +
+        (step.branch_mode === "ANY_DEP_SUCCEEDS" ? "ANY JOIN" : "ALL JOIN") + "</span>" +
+        (invalid ? '<span class="workflow-node-error">Validation issue</span>' : "") +
+        (simulation ? '<span class="workflow-node-simulation">' + simulation.replace("WOULD_", "") + "</span>" : "") +
+        "</button>";
+      return node;
+    }).join("");
+    $("workflowNodes").querySelectorAll(".workflow-node").forEach((node) => {
+      node.addEventListener("click", () => {
+        if (state.workflowDragActive) return;
+        state.workflowSelectedStepId = node.dataset.stepId;
+        renderWorkflowCanvas();
+        renderWorkflowInspector();
+      });
+      node.addEventListener("pointerdown", (event) => startWorkflowNodeDrag(event, node));
+    });
+    $("workflowStepCount").textContent = spec.steps.length + " / 25 steps";
+  }
+
+  function startWorkflowNodeDrag(event, node) {
+    if (event.button !== 0) return;
+    const stepId = node.dataset.stepId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const originalX = parseFloat(node.style.left) || 0;
+    const originalY = parseFloat(node.style.top) || 0;
+    let moved = false;
+    const move = (moveEvent) => {
+      const deltaX = moveEvent.clientX - startX;
+      const deltaY = moveEvent.clientY - startY;
+      if (!moved && Math.hypot(deltaX, deltaY) < 4) return;
+      moved = true;
+      state.workflowDragActive = true;
+      const x = Math.max(12, originalX + deltaX);
+      const y = Math.max(12, originalY + deltaY);
+      node.style.left = x + "px";
+      node.style.top = y + "px";
+      const step = state.workflowSpec.steps.find((item) => item.id === stepId);
+      if (step) step.ui_position = { x: x, y: y };
+      renderWorkflowEdgesOnly();
+    };
+    const up = () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      if (moved) {
+        state.workflowDragActive = false;
+        renderWorkflowCanvas();
+        renderWorkflowInspector();
+      }
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up, { once: true });
+  }
+
+  function renderWorkflowEdgesOnly() {
+    const svg = $("workflowEdges");
+    const output = [];
+    state.workflowSpec.steps.forEach((step) => {
+      (step.depends_on || []).forEach((dependency) => {
+        const from = $("workflowNodes").querySelector('[data-step-id="' + CSS.escape(dependency) + '"]');
+        const to = $("workflowNodes").querySelector('[data-step-id="' + CSS.escape(step.id) + '"]');
+        if (!from || !to) return;
+        const x1 = (parseFloat(from.style.left) || 0) + 190;
+        const y1 = (parseFloat(from.style.top) || 0) + 48;
+        const x2 = parseFloat(to.style.left) || 0;
+        const y2 = (parseFloat(to.style.top) || 0) + 48;
+        const curve = Math.max(48, (x2 - x1) * .45);
+        output.push('<path class="workflow-edge" d="M ' + x1 + " " + y1 + " C " +
+          (x1 + curve) + " " + y1 + ", " + (x2 - curve) + " " + y2 + ", " + x2 + " " + y2 + '"></path>');
+      });
+    });
+    svg.innerHTML = output.join("");
+  }
+
+  function conditionRules(condition) {
+    if (!condition) return { mode: "all", rows: [] };
+    if (condition.all) return { mode: "all", rows: condition.all.slice() };
+    if (condition.any) return { mode: "any", rows: condition.any.slice() };
+    if (condition.not) return { mode: "not", rows: [condition.not] };
+    if (condition.field) return { mode: "all", rows: [condition] };
+    return { mode: "all", rows: [] };
+  }
+
+  function renderConditionRows(rows) {
+    const options = (state.workflowToolCatalogFields || []).map((field) =>
+      '<option value="' + escapeHtml(field) + '"></option>'
+    ).join("");
+    $("wfConditionRows").innerHTML = rows.map((rule, index) => {
+      const operators = [">", ">=", "<", "<=", "==", "!=", "contains", "regex", "exists", "not_exists", "in", "not_in"];
+      return '<div class="workflow-condition-row">' +
+        '<input class="wf-condition-field" list="wfConditionFieldOptions" aria-label="Condition field" placeholder="output.field" value="' + escapeHtml(rule.field || "") + '">' +
+        '<select class="wf-condition-operator" aria-label="Condition operator">' +
+        operators.map((operator) => '<option value="' + operator + '" ' + (rule.operator === operator ? "selected" : "") + '>' + operator + "</option>").join("") +
+        '</select><input class="wf-condition-value" aria-label="Condition value" placeholder="JSON value" value="' +
+        escapeHtml(rule.value === undefined ? "" : JSON.stringify(rule.value)) + '">' +
+        '<button type="button" class="btn btn-ghost btn-small wf-remove-condition" aria-label="Remove rule">×</button></div>';
+    }).join("") + '<datalist id="wfConditionFieldOptions">' + options + "</datalist>";
+    $("wfConditionRows").querySelectorAll(".wf-remove-condition").forEach((button) => {
+      button.onclick = () => { button.closest(".workflow-condition-row").remove(); updateWorkflowConditionFromInspector(); };
+    });
+  }
+
+  function renderWorkflowInspector() {
+    const step = state.workflowSpec && state.workflowSpec.steps.find((item) => item.id === state.workflowSelectedStepId);
+    $("workflowInspectorEmpty").classList.toggle("hidden", Boolean(step));
+    $("workflowInspector").classList.toggle("hidden", !step);
+    $("workflowDeleteNodeBtn").disabled = !step || ["intake", "policy_check", "assessment", "checker", "notify"].includes(step.id);
+    if (!step) return;
+    $("wfNodeId").value = step.id;
+    $("wfNodeName").value = step.name;
+    $("wfNodeTool").innerHTML = state.workflowTools.map((tool) =>
+      '<option value="' + escapeHtml(tool.name) + '">' + escapeHtml(tool.name) + " — " + escapeHtml(tool.description) + "</option>"
+    ).join("");
+    $("wfNodeTool").value = step.tool;
+    $("wfNodeBranchMode").value = step.branch_mode || "ALL_DEPS_SUCCEED";
+    $("wfNodeRetries").value = step.retry_policy?.max_attempts || 3;
+    $("wfNodeFailure").value = step.on_failure || "FAIL_WORKFLOW";
+    $("wfNodeDependencies").innerHTML = state.workflowSpec.steps.filter((item) => item.id !== step.id).map((item) =>
+      '<label class="workflow-dep-option"><input type="checkbox" value="' + escapeHtml(item.id) + '" ' +
+      ((step.depends_on || []).includes(item.id) ? "checked" : "") + '><span>' +
+      escapeHtml(item.id) + " · " + escapeHtml(item.name) + "</span></label>"
+    ).join("");
+    $("wfNodeParams").value = JSON.stringify(step.params || {}, null, 2);
+    const condition = conditionRules(step.condition);
+    $("wfConditionMode").value = condition.mode;
+    renderConditionRows(condition.rows);
+    const p = step.ui_position || workflowNodePositions().get(step.id) || { x: 0, y: 0 };
+    $("wfNodePosition").textContent = "Canvas position: x " + Math.round(p.x) + ", y " + Math.round(p.y);
+  }
+
+  function updateWorkflowConditionFromInspector() {
+    const step = state.workflowSpec && state.workflowSpec.steps.find((item) => item.id === state.workflowSelectedStepId);
+    if (!step) return;
+    const mode = $("wfConditionMode").value;
+    const rows = Array.from($("wfConditionRows").querySelectorAll(".workflow-condition-row")).map((row) => {
+      const field = row.querySelector(".wf-condition-field").value.trim();
+      const operator = row.querySelector(".wf-condition-operator").value;
+      const raw = row.querySelector(".wf-condition-value").value.trim();
+      let value = raw;
+      if (raw) {
+        try { value = JSON.parse(raw); } catch (_) { /* string value remains a valid literal */ }
+      }
+      return { field: field, operator: operator, value: value };
+    }).filter((item) => item.field);
+    if (!rows.length) step.condition = null;
+    else if (mode === "not") step.condition = { not: rows[0] };
+    else step.condition = { [mode]: rows };
+    renderWorkflowCanvas();
+  }
+
+  function dependsTransitively(targetId, candidateDependency) {
+    const lookup = new Map(state.workflowSpec.steps.map((step) => [step.id, step]));
+    const pending = [...(lookup.get(candidateDependency)?.depends_on || [])];
+    const seen = new Set();
+    while (pending.length) {
+      const current = pending.pop();
+      if (current === targetId) return true;
+      if (seen.has(current)) continue;
+      seen.add(current);
+      pending.push(...(lookup.get(current)?.depends_on || []));
+    }
+    return false;
+  }
+
+  function renderWorkflowPalette() {
+    $("workflowToolPalette").innerHTML = state.workflowTools.map((tool) =>
+      '<button type="button" class="workflow-tool-option" data-tool="' + escapeHtml(tool.name) + '">' +
+      '<span class="workflow-tool-category">' + escapeHtml(tool.category) + '</span><strong>' +
+      escapeHtml(tool.name) + '</strong><small>' + escapeHtml(tool.description) +
+      '</small><span class="workflow-tool-add">＋ Add node</span></button>'
+    ).join("");
+    $("workflowToolPalette").querySelectorAll("[data-tool]").forEach((button) => {
+      button.onclick = () => addWorkflowNode(button.dataset.tool);
+    });
+  }
+
+  function renderWorkflowStudio() {
+    renderWorkflowPalette();
+    renderWorkflowCanvas();
+    renderWorkflowInspector();
+  }
+
+  function addWorkflowNode(toolName) {
+    if (!state.workflowSpec || state.workflowSpec.steps.length >= 25) {
+      showToast("A workflow can contain at most 25 steps.", true);
+      return;
+    }
+    const tool = state.workflowTools.find((item) => item.name === toolName);
+    if (!tool) return;
+    const base = toolName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    let id = base;
+    let suffix = 2;
+    while (state.workflowSpec.steps.some((step) => step.id === id)) id = base + "_" + suffix++;
+    const intake = state.workflowSpec.steps.find((step) => step.tool === "intake_extract");
+    state.workflowSpec.steps.push({
+      id: id, name: toolName.replaceAll("_", " ").replace(/\b\w/g, (char) => char.toUpperCase()),
+      tool: toolName, depends_on: intake ? [intake.id] : [],
+      branch_mode: "ALL_DEPS_SUCCEED",
+      retry_policy: { max_attempts: 3, backoff_multiplier: 2 },
+      on_failure: "ROUTE_MANUAL_REVIEW", params: {},
+    });
+    state.workflowSelectedStepId = id;
+    renderWorkflowStudio();
+  }
+
+  async function loadWorkflowToolCatalog() {
+    if (state.user?.role !== "ADMIN") return;
+    try {
+      const data = await api("/api/v1/workflows/tools");
+      state.workflowTools = data.tools || [];
+      state.workflowToolCatalogFields = data.condition_fields || [];
+      renderWorkflowPalette();
+      if (state.workflowSpec) renderWorkflowInspector();
+    } catch (error) { showToast(error.message, true); }
+  }
+
+  async function validateWorkflowStudio() {
+    if (!state.workflowSpec) return null;
+    try {
+      const result = await api("/api/v1/workflows/validate", { method: "POST", json: { spec: state.workflowSpec } });
+      state.workflowInvalidStepIds = result.offending_step_ids || [];
+      if (result.valid) setWorkflowBanner("Valid DAG · " + result.waves.length + " execution waves · safety invariants passed.", "success");
+      else setWorkflowBanner(result.diagnostics.map((item) => item.message).join(" · "), "error");
+      renderWorkflowCanvas();
+      return result;
+    } catch (error) {
+      setWorkflowBanner(error.message, "error");
+      return null;
+    }
+  }
+
+  async function generateWorkflowStudio() {
+    const description = $("wfDescription").value.trim();
+    if (description.length < 15) return showToast("Describe the workflow policy in at least 15 characters.", true);
+    try {
+      const result = await api("/api/v1/workflows/generate", { method: "POST", json: { description_nl: description } });
+      state.workflowSpec = workflowSpecFromServer(result.spec);
+      state.workflowSelectedStepId = state.workflowSpec.steps[0]?.id || null;
+      state.workflowSimulation = null;
+      setWorkflowBanner("Generated proposal. Review the graph and inspect its safety checks before saving.", "neutral");
+      renderWorkflowStudio();
+      await validateWorkflowStudio();
+    } catch (error) { setWorkflowBanner(error.message, "error"); }
+  }
+
+  async function saveWorkflowStudio() {
+    if (!state.workflowSpec) return showToast("Generate or load a workflow before saving.", true);
+    const validation = await validateWorkflowStudio();
+    if (!validation?.valid) return showToast("Fix validation errors before saving.", true);
+    try {
+      const result = await api("/api/v1/workflows/save", { method: "POST", json: {
+        name: $("wfName").value.trim(),
+        description_nl: $("wfDescription").value.trim() || "Saved from visual workflow editor",
+        spec: state.workflowSpec, activate: $("wfActivate").checked,
+      }});
+      showToast("Saved " + result.workflow.name + " version " + result.workflow.version + ".");
+      await loadWorkflows();
+    } catch (error) { showToast(error.message, true); }
+  }
+
+  async function simulateWorkflowStudio() {
+    if (!state.workflowSpec) return showToast("Generate or load a workflow before simulation.", true);
+    const key = $("workflowScenario").value;
+    try {
+      const result = await api("/api/v1/workflows/simulate", { method: "POST", json: {
+        spec: state.workflowSpec, sample_context: workflowScenarios[key] || {},
+      }});
+      state.workflowSimulation = Object.fromEntries(result.steps.map((step) => [step.step_id, step.status]));
+      $("workflowSimulationSummary").textContent =
+        result.executed_step_ids.length + " steps would run · " + result.skipped_step_ids.length +
+        " would skip · no tools executed and no claim data changed.";
+      $("workflowSimulationTrace").innerHTML = result.steps.map((step) =>
+        '<div class="workflow-simulation-row ' + (step.status === "WOULD_RUN" ? "will-run" : "will-skip") +
+        '"><strong>' + escapeHtml(step.step_id) + '</strong><span>' + escapeHtml(step.status) +
+        '</span><small>' + escapeHtml(step.reason || ("Wave " + (step.wave + 1))) + "</small></div>"
+      ).join("");
+      renderWorkflowCanvas();
+    } catch (error) { showToast(error.message, true); }
+  }
+
   // Event Bindings
   $("langToggle").onchange = (e) => {
     state.lang = e.target.value;
@@ -705,10 +1127,80 @@
         },
       });
       showToast(`Compiled workflow ${res.workflow.name} v${res.workflow.version}.`);
-      loadWorkflows();
+      await loadWorkflows();
+      state.workflowSpec = workflowSpecFromServer(res.workflow.spec);
+      state.workflowSelectedStepId = state.workflowSpec.steps[0]?.id || null;
+      renderWorkflowStudio();
     } catch (err) {
       showToast(err.message, true);
     }
+  };
+
+  $("workflowGenerateBtn").onclick = generateWorkflowStudio;
+  $("workflowRefreshToolsBtn").onclick = loadWorkflowToolCatalog;
+  $("workflowValidateBtn").onclick = validateWorkflowStudio;
+  $("workflowAutoLayoutBtn").onclick = () => {
+    if (!state.workflowSpec) return;
+    state.workflowSpec.steps.forEach((step) => { delete step.ui_position; });
+    renderWorkflowCanvas();
+    renderWorkflowInspector();
+  };
+  $("workflowSimulateBtn").onclick = simulateWorkflowStudio;
+  $("workflowScenario").onchange = () => {
+    state.workflowSimulation = null;
+    $("workflowSimulationSummary").textContent = "Scenario changed. Run simulation to refresh the preview.";
+    $("workflowSimulationTrace").innerHTML = "";
+    renderWorkflowCanvas();
+  };
+  $("workflowAddConditionBtn").onclick = () => {
+    const row = document.createElement("div");
+    row.className = "workflow-condition-row";
+    row.innerHTML = '<input class="wf-condition-field" list="wfConditionFieldOptions" aria-label="Condition field" placeholder="output.field">' +
+      '<select class="wf-condition-operator" aria-label="Condition operator"><option>==</option><option>!=</option><option>&gt;</option><option>&gt;=</option><option>&lt;</option><option>&lt;=</option><option>contains</option><option>exists</option><option>not_exists</option><option>regex</option><option>in</option><option>not_in</option></select>' +
+      '<input class="wf-condition-value" aria-label="Condition value" placeholder="JSON value">' +
+      '<button type="button" class="btn btn-ghost btn-small wf-remove-condition" aria-label="Remove rule">×</button>';
+    $("wfConditionRows").appendChild(row);
+    row.querySelector(".wf-remove-condition").onclick = () => { row.remove(); updateWorkflowConditionFromInspector(); };
+    updateWorkflowConditionFromInspector();
+  };
+  $("workflowClearConditionBtn").onclick = () => {
+    const step = state.workflowSpec && state.workflowSpec.steps.find((item) => item.id === state.workflowSelectedStepId);
+    if (step) step.condition = null;
+    renderWorkflowInspector();
+    renderWorkflowCanvas();
+  };
+  $("wfConditionMode").onchange = updateWorkflowConditionFromInspector;
+  ["wfNodeName", "wfNodeTool", "wfNodeBranchMode", "wfNodeRetries", "wfNodeFailure", "wfNodeParams"].forEach((id) => {
+    $(id).addEventListener("change", () => {
+      const step = state.workflowSpec && state.workflowSpec.steps.find((item) => item.id === state.workflowSelectedStepId);
+      if (!step) return;
+      if (id === "wfNodeName") step.name = $("wfNodeName").value;
+      if (id === "wfNodeTool") step.tool = $("wfNodeTool").value;
+      if (id === "wfNodeBranchMode") step.branch_mode = $("wfNodeBranchMode").value;
+      if (id === "wfNodeRetries") step.retry_policy.max_attempts = Number($("wfNodeRetries").value);
+      if (id === "wfNodeFailure") step.on_failure = $("wfNodeFailure").value;
+      if (id === "wfNodeParams") {
+        try { step.params = JSON.parse($("wfNodeParams").value || "{}"); }
+        catch (_) { return setWorkflowBanner("Tool parameters must be valid JSON.", "error"); }
+      }
+      renderWorkflowCanvas();
+      renderWorkflowInspector();
+    });
+  });
+  $("wfNodeDependencies").addEventListener("change", () => {
+    const step = state.workflowSpec && state.workflowSpec.steps.find((item) => item.id === state.workflowSelectedStepId);
+    if (!step) return;
+    step.depends_on = Array.from($("wfNodeDependencies").querySelectorAll("input:checked")).map((input) => input.value);
+    renderWorkflowCanvas();
+    renderWorkflowInspector();
+  });
+  $("workflowDeleteNodeBtn").onclick = () => {
+    const id = state.workflowSelectedStepId;
+    if (!id || ["intake", "policy_check", "assessment", "checker", "notify"].includes(id)) return;
+    state.workflowSpec.steps = state.workflowSpec.steps.filter((step) => step.id !== id)
+      .map((step) => ({ ...step, depends_on: step.depends_on.filter((dependency) => dependency !== id) }));
+    state.workflowSelectedStepId = null;
+    renderWorkflowStudio();
   };
 
   // Boot
