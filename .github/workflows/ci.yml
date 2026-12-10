@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, production/distributed-claims-platform]
   pull_request:
-    branches: [main]
+    branches: [main, production/distributed-claims-platform]
 
 permissions:
   contents: read
@@ -89,7 +89,7 @@ jobs:
       - name: Bandit static security scan
         run: bandit -r backend/claimpilot -ll
       - name: Python dependency vulnerability audit
-        run: pip-audit
+        run: pip-audit --skip-editable
 
   postgres-migration-tests:
     name: PostgreSQL 16 migrations and repository integration

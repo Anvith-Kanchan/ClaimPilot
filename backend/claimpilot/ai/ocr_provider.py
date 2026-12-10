@@ -99,9 +99,9 @@ def parse_document_fields(doc_type: str, text: str) -> dict[str, Any]:
         expiry = re.search(r"(?:valid\s*(?:till|through|until)|expiry|expires?\s*on)\s*[:#-]?\s*" + DATE_RE, text, re.I)
         if expiry and (parsed := _date_iso(expiry.group(1))):
             fields["valid_until"] = parsed
-        category = re.search(r"(?:vehicle\s*class|class)\s*[:#-]\s*([A-Z0-9, /-]{2,30})", text, re.I)
-        if category:
-            fields["vehicle_class"] = category.group(1).strip().upper()
+        vehicle_class_match = re.search(r"(?:vehicle\s*class|class)\s*[:#-]\s*([A-Z0-9, /-]{2,30})", text, re.I)
+        if vehicle_class_match:
+            fields["vehicle_class"] = vehicle_class_match.group(1).strip().upper()
     elif doc_type == "REPAIR_ESTIMATE":
         items = []
         for line in text.splitlines():
@@ -133,32 +133,47 @@ def parse_document_fields(doc_type: str, text: str) -> dict[str, Any]:
     return fields
 
 
+def _extract_pdf_text(content: bytes) -> tuple[str, int]:
+    from pypdf import PdfReader
+
+    pdf_document = PdfReader(io.BytesIO(content), strict=False)
+    pdf_pages = list(pdf_document.pages)
+    extracted_pages = [page.extract_text() or "" for page in pdf_pages]
+    return "\n".join(extracted_pages), len(pdf_pages)
+
+
 class HeuristicFallbackOCRProvider:
     def extract(self, *, doc_type: str, filename: str, content: bytes, mime_type: str | None = None) -> OCRResult:
         del mime_type
-        text, pages, warnings = "", 0, []
+        extracted_text: str = ""
+        page_count: int = 0
+        warnings: list[str] = []
         if content.startswith(b"%PDF"):
             try:
-                from pypdf import PdfReader
-                reader = PdfReader(io.BytesIO(content), strict=False)
-                pages = len(reader.pages)
-                text = "\n".join(page.extract_text() or "" for page in reader.pages)
+                extracted_text, page_count = _extract_pdf_text(content)
             except Exception as exc:
                 warnings.append(f"PDF text extraction unavailable ({type(exc).__name__}).")
-        if not text:
-            text = content.decode("utf-8", errors="ignore")
-        fields = parse_document_fields(doc_type, text)
+        if not extracted_text:
+            extracted_text = content.decode("utf-8", errors="ignore")
+        fields = parse_document_fields(doc_type, extracted_text)
         if doc_type == "REPAIR_ESTIMATE" and "quoted_total_inr" not in fields:
-            filename_hint = re.search(r"(?:INR|RS\.?|₹)[ _-]*([0-9][0-9,]*(?:\.\d{1,2})?)", filename, re.I)
-            if filename_hint:
-                fields["quoted_total_inr"] = _decimal_string(filename_hint.group(1))
+            filename_amount_match = re.search(
+                r"(?:INR|RS\.?|₹)[ _-]*([0-9][0-9,]*(?:\.\d{1,2})?)",
+                filename,
+                re.I,
+            )
+            if filename_amount_match:
+                fields["quoted_total_inr"] = _decimal_string(filename_amount_match.group(1))
                 warnings.append("Quoted total inferred from filename only; no itemized evidence was verified.")
-        if not text.strip():
+        if not extracted_text.strip():
             warnings.append("No embedded document text found; configure Tesseract or a cloud OCR endpoint.")
         return OCRResult(
-            raw_text=text[:100_000], structured_fields=fields,
-            confidence=0.58 if text.strip() else 0.15,
-            provider_name="heuristic", page_count=pages, warnings=warnings,
+            raw_text=extracted_text[:100_000],
+            structured_fields=fields,
+            confidence=0.58 if extracted_text.strip() else 0.15,
+            provider_name="heuristic",
+            page_count=page_count,
+            warnings=warnings,
         )
 
 
