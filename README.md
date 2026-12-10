@@ -8,6 +8,7 @@ python -m venv .venv
 # Linux/macOS: source .venv/bin/activate
 # Windows PowerShell: .venv\\Scripts\\Activate.ps1
 pip install -r requirements.txt
+# The application loads .env automatically for local development.
 PYTHONPATH=backend python -m claimpilot.main
 ```
 Open http://localhost:8000. Copy .env.example to .env and configure environment variables as needed. The app defaults to SQLite and synchronous in-process execution.

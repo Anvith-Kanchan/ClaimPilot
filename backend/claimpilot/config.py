@@ -7,6 +7,11 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+# Load a project .env for local runs; explicit process environment always wins.
+load_dotenv()
+
 
 def _env(primary: str, fallback: str | None = None, default: str = "") -> str:
     val = os.getenv(primary)
