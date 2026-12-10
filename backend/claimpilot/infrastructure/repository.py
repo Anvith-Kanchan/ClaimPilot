@@ -255,6 +255,7 @@ class ClaimPilotRepository:
             "language": "UPDATE claims SET language = ? WHERE id = ?",
             "incident_type": "UPDATE claims SET incident_type = ? WHERE id = ?",
             "assigned_handler_id": "UPDATE claims SET assigned_handler_id = ? WHERE id = ?",
+            "priority": "UPDATE claims SET priority = ? WHERE id = ?",
             "incident_date": "UPDATE claims SET incident_date = ? WHERE id = ?",
             "incident_location": "UPDATE claims SET incident_location = ? WHERE id = ?",
             "incident_description": "UPDATE claims SET incident_description = ? WHERE id = ?",
