@@ -4,19 +4,31 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "claimpilot"
-version = "1.0.0"
-description = "Production-grade Agentic Indian Motor Insurance Claims Platform"
+version = "1.1.0"
+description = "AI-assisted Indian motor insurance claims orchestration demo"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "pydantic>=2.7,<3.0",
     "werkzeug>=3.0,<4.0",
     "gunicorn>=22.0,<24.0",
+    "psycopg[binary,pool]>=3.2,<4.0",
+    "redis>=5.0,<7.0",
+    "httpx>=0.27,<1.0",
+    "Pillow>=10.0",
+    "imagehash>=4.3",
+    "pypdf>=4.0",
 ]
 
 [project.optional-dependencies]
+ocr = ["pytesseract>=0.3.10", "pdf2image>=1.17"]
 dev = [
     "pytest>=8.0,<9.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "bandit>=1.7",
+    "pip-audit>=2.7",
 ]
 
 [tool.setuptools.packages.find]
@@ -26,3 +38,9 @@ where = ["backend"]
 pythonpath = ["backend"]
 testpaths = ["tests"]
 addopts = "-ra -q"
+markers = [
+    "postgres: tests requiring a PostgreSQL service",
+    "redis: tests requiring a Redis service",
+    "security: security-focused tests",
+    "integration: tests requiring external integration services",
+]

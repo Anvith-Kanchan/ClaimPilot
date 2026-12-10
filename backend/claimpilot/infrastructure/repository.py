@@ -620,9 +620,14 @@ class ClaimPilotRepository:
     ) -> None:
         self.db.execute(
             """
-            INSERT OR REPLACE INTO idempotency_keys (
+            INSERT INTO idempotency_keys (
                 idempotency_key, user_id, request_path, request_hash, status_code, response_json, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (idempotency_key, user_id, request_path) DO UPDATE SET
+                request_hash = excluded.request_hash,
+                status_code = excluded.status_code,
+                response_json = excluded.response_json,
+                created_at = excluded.created_at
             """,
             (key, user_id, request_path, request_hash, int(status_code), _jdump(response), utc_now_iso()),
         )

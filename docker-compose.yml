@@ -1,4 +1,19 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: claimpilot
+      POSTGRES_USER: claimpilot
+      POSTGRES_PASSWORD: claimpilot-local-only
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U claimpilot -d claimpilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
   claimpilot:
     build: .
     container_name: claimpilot-api
@@ -6,13 +21,20 @@ services:
       - "8000:8000"
     environment:
       CLAIMPILOT_ENV: production
-      CLAIMPILOT_JWT_SECRET: ${CLAIMPILOT_JWT_SECRET:-replace-this-with-a-strong-production-secret}
+      CLAIMPILOT_DB_URL: postgresql://claimpilot:claimpilot-local-only@postgres:5432/claimpilot
+      CLAIMPILOT_JWT_SECRET: local-demo-only-change-before-deploy-6f12b3d9
       CLAIMPILOT_MANUAL_REVIEW_THRESHOLD_INR: "50000"
       CLAIMPILOT_HANDLER_APPROVAL_LIMIT_INR: "100000"
       CLAIMPILOT_SEED_DEMO: "true"
+      CLAIMPILOT_DB_POOL_MIN_SIZE: "1"
+      CLAIMPILOT_DB_POOL_MAX_SIZE: "10"
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes:
       - claimpilot_data:/app/data
     restart: unless-stopped
 
 volumes:
+  postgres_data:
   claimpilot_data:

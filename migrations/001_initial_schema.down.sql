@@ -1,0 +1,11 @@
+DROP TABLE IF EXISTS idempotency_keys;
+DROP TABLE IF EXISTS notifications;
+DROP TABLE IF EXISTS audit_events;
+DROP TABLE IF EXISTS workflow_step_runs;
+DROP TABLE IF EXISTS workflow_runs;
+DROP TABLE IF EXISTS claim_documents;
+DROP TABLE IF EXISTS claim_messages;
+DROP TABLE IF EXISTS claims;
+DROP TABLE IF EXISTS workflows;
+DROP TABLE IF EXISTS policies;
+DROP TABLE IF EXISTS users;
