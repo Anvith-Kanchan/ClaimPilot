@@ -236,6 +236,7 @@
       <!-- Admin No-Code Workflow Builder Tab -->
       <div id="workflowsTab" class="tab-panel hidden">
         <p id="workflowReadOnlyNotice" class="role-note hidden" role="note"></p>
+        <div id="workflowLayout" class="workflow-layout">
         <div class="workflow-admin-studio" id="workflowBuilderPanel">
           <section class="card workflow-prompt-panel">
             <div class="workflow-section-heading">
@@ -250,6 +251,7 @@
               </label>
               <div class="workflow-toolbar">
                 <button type="button" class="btn btn-primary" id="workflowGenerateBtn">Generate from prompt</button>
+                <button type="button" class="btn btn-outline" id="workflowSaveBtn">Save visual version</button>
                 <label class="checkbox-row workflow-activate"><input type="checkbox" id="wfActivate" /><span>Activate on save</span></label>
                 <button type="submit" class="btn btn-ghost">Compile &amp; save directly</button>
               </div>
@@ -336,6 +338,14 @@
             <button id="refreshWorkflowsBtn" class="btn btn-ghost" type="button">Refresh</button></div>
           <div id="workflowsList" class="workflow-version-list"></div>
         </section>
+      </div>
+      <section class="card workflow-json-editor">
+        <div class="card-header"><div><p class="eyebrow">SOURCE VIEW</p><h3>Workflow JSON</h3>
+          <p class="muted small">Edit the graph JSON and apply it back to the visual canvas.</p></div>
+          <button id="workflowApplyJsonBtn" class="btn btn-outline btn-small" type="button">Apply JSON to canvas</button></div>
+        <textarea id="workflowJsonEditor" rows="14" spellcheck="false" aria-label="Workflow specification JSON"></textarea>
+      </section>
+      </div>
       </div>    </section>
   </main>
 
