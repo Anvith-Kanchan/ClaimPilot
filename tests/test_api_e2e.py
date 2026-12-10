@@ -349,3 +349,11 @@ def test_async_job_progress_components_and_editor_json_access_boundary(client):
     assert "/api/v1/jobs/" in app_js
     assert "/events" in app_js
     assert "monitorWorkflowJob" in app_js
+
+
+def test_workflow_inspector_preserves_nested_condition_trees_and_escapes_checker_text(client):
+    app_js = client.get("/app.js").get_data(as_text=True)
+    assert 'mode: "advanced"' in app_js
+    assert "workflow-advanced-condition-note" in app_js
+    assert "escapeHtml(f.message)" in app_js
+    assert 'escapeHtml(ch.summary || "")' in app_js

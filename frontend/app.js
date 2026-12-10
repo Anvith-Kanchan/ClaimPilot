@@ -461,10 +461,10 @@
     const ch = claim.checker_report || {};
     const cBox = $("checkerBox");
     if (ch.verdict) {
-      const findingsHtml = (ch.findings || []).map((f) => `<li><strong>[${f.severity}]</strong> ${f.message}</li>`).join("");
+      const findingsHtml = (ch.findings || []).map((f) => `<li><strong>[${escapeHtml(f.severity)}]</strong> ${escapeHtml(f.message)}</li>`).join("");
       cBox.innerHTML = `
-        <span class="pill pill-${ch.verdict}">${ch.verdict}</span>
-        <p class="muted">${ch.summary || ""}</p>
+        <span class="pill pill-${escapeHtml(ch.verdict)}">${escapeHtml(ch.verdict)}</span>
+        <p class="muted">${escapeHtml(ch.summary || "")}</p>
         <ul>${findingsHtml || "<li>All checks passed</li>"}</ul>
       `;
     } else {
@@ -503,7 +503,7 @@
 
     // Chat
     const chatBox = $("chatMessages");
-    chatBox.innerHTML = (messages || []).map((m) => `<div class="msg msg-${m.sender_role}"><strong>${m.sender_role}</strong> (${m.language})<br/>${escapeHtml(m.content)}</div>`).join("");
+    chatBox.innerHTML = (messages || []).map((m) => `<div class="msg msg-${escapeHtml(m.sender_role)}"><strong>${escapeHtml(m.sender_role)}</strong> (${escapeHtml(m.language)})<br/>${escapeHtml(m.content)}</div>`).join("");
     chatBox.scrollTop = chatBox.scrollHeight;
 
     // Audit Log
@@ -886,11 +886,21 @@
 
   function conditionRules(condition) {
     if (!condition) return { mode: "all", rows: [] };
-    if (condition.all) return { mode: "all", rows: condition.all.slice() };
-    if (condition.any) return { mode: "any", rows: condition.any.slice() };
-    if (condition.not) return { mode: "not", rows: [condition.not] };
+    const hasCompoundChild = (node) => Boolean(node && (node.all || node.any || node.not));
+    if (condition.all) {
+      if (condition.all.some(hasCompoundChild)) return { mode: "advanced", rows: [] };
+      return { mode: "all", rows: condition.all.slice() };
+    }
+    if (condition.any) {
+      if (condition.any.some(hasCompoundChild)) return { mode: "advanced", rows: [] };
+      return { mode: "any", rows: condition.any.slice() };
+    }
+    if (condition.not) {
+      if (hasCompoundChild(condition.not)) return { mode: "advanced", rows: [] };
+      return { mode: "not", rows: [condition.not] };
+    }
     if (condition.field) return { mode: "all", rows: [condition] };
-    return { mode: "all", rows: [] };
+    return { mode: "advanced", rows: [] };
   }
 
   function renderConditionRows(rows) {
@@ -937,8 +947,15 @@
     ).join("");
     $("wfNodeParams").value = JSON.stringify(step.params || {}, null, 2);
     const condition = conditionRules(step.condition);
-    $("wfConditionMode").value = condition.mode;
-    renderConditionRows(condition.rows);
+    const advancedCondition = condition.mode === "advanced";
+    $("wfConditionMode").disabled = advancedCondition;
+    $("workflowAddConditionBtn").disabled = advancedCondition;
+    if (advancedCondition) {
+      $("wfConditionRows").innerHTML = '<p class="workflow-advanced-condition-note">This node contains nested ALL / ANY / NOT groups. The complete condition is preserved. Edit nested groups in the Workflow JSON source view, or clear the condition to create a new visual rule.</p>';
+    } else {
+      $("wfConditionMode").value = condition.mode;
+      renderConditionRows(condition.rows);
+    }
     const p = step.ui_position || workflowNodePositions().get(step.id) || { x: 0, y: 0 };
     $("wfNodePosition").textContent = "Canvas position: x " + Math.round(p.x) + ", y " + Math.round(p.y);
   }

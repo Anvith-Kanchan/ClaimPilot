@@ -375,3 +375,4 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--focus); bor
 .workflow-run-complete { border-left:3px solid var(--success); }
 .workflow-run-failed { border-left:3px solid var(--danger); }
 .workflow-run-paused { border-left:3px solid var(--muted); }
+.workflow-advanced-condition-note { margin:0;padding:9px;border-left:3px solid var(--primary);background:var(--surface-alt);color:var(--muted);font-size:.75rem;line-height:1.45; }
