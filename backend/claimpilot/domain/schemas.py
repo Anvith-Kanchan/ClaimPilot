@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from claimpilot.domain.enums import (
     CheckerVerdict,
@@ -196,19 +196,43 @@ class RetryPolicy(BaseModel):
     backoff_multiplier: float = Field(default=2.0, ge=1.0, le=5.0)
 
 
-class WorkflowCondition(BaseModel):
-    field: str = Field(min_length=1, max_length=120)
-    operator: Literal[">", ">=", "<", "<=", "==", "!=", "in", "not_in"]
-    value: Any
+class WorkflowCondition(StrictModel):
+    """Recursive condition AST; legacy flat leaf conditions remain compatible."""
+
+    field: str | None = Field(default=None, min_length=1, max_length=160)
+    operator: Literal[
+        ">", ">=", "<", "<=", "==", "!=", "in", "not_in",
+        "contains", "regex", "exists", "not_exists",
+    ] | None = None
+    value: Any = None
+    all: list["WorkflowCondition"] | None = Field(default=None, min_length=1, max_length=25)
+    any: list["WorkflowCondition"] | None = Field(default=None, min_length=1, max_length=25)
+    not_condition: "WorkflowCondition | None" = Field(default=None, alias="not")
+
+    @model_validator(mode="after")
+    def validate_condition_shape(self):
+        combinators = sum(item is not None for item in (self.all, self.any, self.not_condition))
+        has_leaf = self.field is not None or self.operator is not None
+        if combinators:
+            if combinators != 1 or has_leaf:
+                raise ValueError("A compound condition must contain exactly one of all, any, or not.")
+        elif self.field is None or self.operator is None:
+            raise ValueError("A leaf condition requires both field and operator.")
+        return self
 
 
-class WorkflowStepSpec(BaseModel):
+WorkflowCondition.model_rebuild()
+
+
+class WorkflowStepSpec(StrictModel):
     id: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")
     name: str = Field(min_length=1, max_length=120)
     tool: str = Field(min_length=2, max_length=64)
-    depends_on: list[str] = Field(default_factory=list)
+    depends_on: list[str] = Field(default_factory=list, max_length=25)
     parallel_group: str | None = None
     condition: WorkflowCondition | None = None
+    branch_mode: Literal["ALL_DEPS_SUCCEED", "ANY_DEP_SUCCEEDS"] = "ALL_DEPS_SUCCEED"
+    ui_position: dict[str, float] | None = None
     params: dict[str, Any] = Field(default_factory=dict)
     retry_policy: RetryPolicy = Field(default_factory=RetryPolicy)
     on_failure: Literal["FAIL_WORKFLOW", "ROUTE_MANUAL_REVIEW", "CONTINUE"] = "FAIL_WORKFLOW"
@@ -230,3 +254,19 @@ class CompileWorkflowRequest(StrictModel):
 
 class ActivateWorkflowRequest(StrictModel):
     workflow_id: str = Field(min_length=3)
+
+
+class GenerateWorkflowRequest(StrictModel):
+    description_nl: str = Field(min_length=15, max_length=5000)
+
+
+class SaveWorkflowRequest(StrictModel):
+    name: str = Field(min_length=3, max_length=100)
+    description_nl: str = Field(default="Saved from visual workflow editor", max_length=5000)
+    spec: dict[str, Any]
+    activate: bool = False
+
+
+class WorkflowSimulationRequest(StrictModel):
+    spec: dict[str, Any]
+    sample_context: dict[str, Any] = Field(default_factory=dict)

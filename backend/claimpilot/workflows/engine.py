@@ -47,39 +47,56 @@ def _to_decimal_if_numeric(val: Any) -> Decimal | None:
 
 
 def evaluate_condition(condition: WorkflowCondition | None, context: dict[str, Any]) -> bool:
+    """Evaluate recursive conditions without eval or unbounded regex processing."""
     if condition is None:
         return True
+    if condition.all is not None:
+        return all(evaluate_condition(child, context) for child in condition.all)
+    if condition.any is not None:
+        return any(evaluate_condition(child, context) for child in condition.any)
+    if condition.not_condition is not None:
+        return not evaluate_condition(condition.not_condition, context)
+
+    assert condition.field is not None and condition.operator is not None
     actual = _resolve_field(context, condition.field)
     expected = condition.value
     op = condition.operator
-
-    if op == "==":
-        a_num, e_num = _to_decimal_if_numeric(actual), _to_decimal_if_numeric(expected)
-        if a_num is not None and e_num is not None:
-            return a_num == e_num
-        return actual == expected
-    if op == "!=":
-        a_num, e_num = _to_decimal_if_numeric(actual), _to_decimal_if_numeric(expected)
-        if a_num is not None and e_num is not None:
-            return a_num != e_num
-        return actual != expected
-    if op == "in":
-        return actual in (expected if isinstance(expected, (list, tuple, set, str)) else [expected])
-    if op == "not_in":
-        return actual not in (expected if isinstance(expected, (list, tuple, set, str)) else [expected])
-
-    a_num = _to_decimal_if_numeric(actual)
-    e_num = _to_decimal_if_numeric(expected)
-    if a_num is None or e_num is None:
+    if op == "exists":
+        return actual is not None
+    if op == "not_exists":
+        return actual is None
+    if op == "contains":
+        return expected in actual if isinstance(actual, (list, tuple, set, str, dict)) else False
+    if op == "regex":
+        import re
+        if not isinstance(actual, str) or not isinstance(expected, str) or len(actual) > 4096 or len(expected) > 128:
+            return False
+        if re.search(r"\([^)]*[+*][^)]*\)[+*{]", expected) or re.search(r"(?:\.\*|\.\+).*(?:\.\*|\.\+)", expected):
+            return False
+        try:
+            return re.search(expected, actual) is not None
+        except re.error:
+            return False
+    if op in {"==", "!="}:
+        left, right = _to_decimal_if_numeric(actual), _to_decimal_if_numeric(expected)
+        if left is not None and right is not None:
+            return left == right if op == "==" else left != right
+        return actual == expected if op == "==" else actual != expected
+    if op in {"in", "not_in"}:
+        values = expected if isinstance(expected, (list, tuple, set, str)) else [expected]
+        result = actual in values
+        return result if op == "in" else not result
+    left, right = _to_decimal_if_numeric(actual), _to_decimal_if_numeric(expected)
+    if left is None or right is None:
         return False
     if op == ">":
-        return a_num > e_num
+        return left > right
     if op == ">=":
-        return a_num >= e_num
+        return left >= right
     if op == "<":
-        return a_num < e_num
+        return left < right
     if op == "<=":
-        return a_num <= e_num
+        return left <= right
     return False
 
 
@@ -93,6 +110,35 @@ class WorkflowEngine:
         self.repo = repo
         self.settings = settings
         self.metrics = metrics or MetricsRegistry()
+
+    def simulate_spec(self, spec: WorkflowSpec, sample_context: dict[str, Any]) -> dict[str, Any]:
+        """Pure branch simulation that does not touch storage, DB or agent tools."""
+        waves = validate_workflow_spec(spec, enforce_safety=True)
+        statuses: dict[str, str] = {}
+        trace: list[dict[str, Any]] = []
+        for wave_index, wave in enumerate(waves):
+            for step in wave:
+                deps = [statuses.get(dep) for dep in step.depends_on]
+                if not step.depends_on:
+                    deps_ready = True
+                elif step.branch_mode == "ANY_DEP_SUCCEEDS":
+                    deps_ready = any(value == "COMPLETED" for value in deps)
+                else:
+                    deps_ready = all(value == "COMPLETED" for value in deps)
+                condition_ready = evaluate_condition(step.condition, sample_context)
+                run = deps_ready and condition_ready
+                statuses[step.id] = "COMPLETED" if run else "SKIPPED"
+                trace.append({
+                    "step_id": step.id, "tool": step.tool, "wave": wave_index,
+                    "status": "WOULD_RUN" if run else "WOULD_SKIP",
+                    "reason": None if run else ("condition_false" if deps_ready else "branch_dependencies_not_satisfied"),
+                })
+        return {
+            "steps": trace,
+            "waves": [[step.id for step in wave] for wave in waves],
+            "executed_step_ids": [item["step_id"] for item in trace if item["status"] == "WOULD_RUN"],
+            "skipped_step_ids": [item["step_id"] for item in trace if item["status"] == "WOULD_SKIP"],
+        }
 
     def _run_single_step(
         self,
@@ -240,118 +286,134 @@ class WorkflowEngine:
         sim_lock = threading.Lock()
 
         for wave_index, wave in enumerate(waves):
+            persisted = self.repo.list_step_runs(run_id)
+            step_states: dict[str, str] = {}
+            for row in persisted:
+                row_output = row.get("output") or {}
+                step_states[row["step_id"]] = (
+                    StepStatus.COMPLETED.value
+                    if row["status"] == StepStatus.SKIPPED.value and row_output.get("resumed_from_previous_run")
+                    else row["status"]
+                )
+
             pending_steps: list[WorkflowStepSpec] = []
             for step in wave:
                 if step.id in completed_steps:
                     self.repo.record_step_run(
-                        run_id=run_id,
-                        step_id=step.id,
-                        tool_name=step.tool,
-                        attempt_count=0,
-                        status=StepStatus.SKIPPED.value,
+                        run_id=run_id, step_id=step.id, tool_name=step.tool,
+                        attempt_count=0, status=StepStatus.SKIPPED.value,
                         input_data={"resumed_from": resume_from_run_id},
-                        output_data={"resumed_from_previous_run": True},
+                        output_data={"resumed_from_previous_run": True}, duration_ms=0,
+                    )
+                    step_states[step.id] = StepStatus.COMPLETED.value
+                    continue
+                dependencies = [step_states.get(dep) for dep in step.depends_on]
+                dependencies_ready = True
+                if step.depends_on and step.branch_mode == "ALL_DEPS_SUCCEED":
+                    dependencies_ready = all(value == StepStatus.COMPLETED.value for value in dependencies)
+                elif step.depends_on and step.branch_mode == "ANY_DEP_SUCCEEDS":
+                    has_success = any(value == StepStatus.COMPLETED.value for value in dependencies)
+                    fatal_failure = any(
+                        value == StepStatus.FAILED.value
+                        and next((candidate.on_failure for candidate in spec.steps if candidate.id == dep), "FAIL_WORKFLOW") == "FAIL_WORKFLOW"
+                        for dep, value in zip(step.depends_on, dependencies)
+                    )
+                    dependencies_ready = has_success and not fatal_failure
+                if not dependencies_ready:
+                    self.repo.record_step_run(
+                        run_id=run_id, step_id=step.id, tool_name=step.tool,
+                        attempt_count=0, status=StepStatus.SKIPPED.value,
+                        input_data={"depends_on": step.depends_on, "dependency_states": dependencies},
+                        output_data={"skipped_reason": "branch_dependencies_not_satisfied"},
                         duration_ms=0,
                     )
-                else:
-                    pending_steps.append(step)
+                    step_states[step.id] = StepStatus.SKIPPED.value
+                    continue
+                pending_steps.append(step)
 
             if not pending_steps:
+                self.repo.update_workflow_run(run_id, context=state)
+                self.repo.append_audit(
+                    claim_id=claim["id"], actor_id=None, actor_role="SYSTEM",
+                    event_type="WORKFLOW_WAVE_CHECKPOINTED",
+                    payload={"run_id": run_id, "wave_index": wave_index,
+                             "completed_step_ids": [], "skipped_step_ids": [step.id for step in wave],
+                             "trace_id": trace_id},
+                    trace_id=trace_id,
+                )
                 continue
 
-            self.repo.update_workflow_run(
-                run_id,
-                current_step_id=",".join(s.id for s in pending_steps),
-            )
-
+            self.repo.update_workflow_run(run_id, current_step_id=",".join(step.id for step in pending_steps))
             wave_results: list[tuple[WorkflowStepSpec, str, dict[str, Any] | None, str | None]] = []
             if len(pending_steps) == 1:
                 step = pending_steps[0]
-                ctx = ToolContext(
-                    claim=claim,
-                    policy=policy,
-                    documents=documents,
-                    step_outputs=state,
-                    settings=self.settings,
-                    repo=self.repo,
-                    storage=getattr(self, "storage", None),
-                    trace_id=trace_id,
-                    simulate_failures=sim_map,
-                    current_step_id=step.id,
-                    _sim_lock=sim_lock,
+                context = ToolContext(
+                    claim=claim, policy=policy, documents=documents, step_outputs=state,
+                    settings=self.settings, repo=self.repo, storage=getattr(self, "storage", None),
+                    trace_id=trace_id, simulate_failures=sim_map, current_step_id=step.id, _sim_lock=sim_lock,
                 )
-                _, state_key, output, err = self._run_single_step(run_id=run_id, step=step, tool_ctx=ctx)
-                wave_results.append((step, state_key, output, err))
+                _, state_key, output, error = self._run_single_step(run_id=run_id, step=step, tool_ctx=context)
+                wave_results.append((step, state_key, output, error))
             else:
                 with ThreadPoolExecutor(max_workers=min(4, len(pending_steps))) as pool:
                     futures = {}
                     for step in pending_steps:
-                        ctx = ToolContext(
-                            claim=claim,
-                            policy=policy,
-                            documents=documents,
-                            step_outputs=copy.deepcopy(state),
-                            settings=self.settings,
-                            repo=self.repo,
-                            storage=getattr(self, "storage", None),
-                            trace_id=trace_id,
-                            simulate_failures=sim_map,
-                            current_step_id=step.id,
-                            _sim_lock=sim_lock,
+                        context = ToolContext(
+                            claim=claim, policy=policy, documents=documents, step_outputs=copy.deepcopy(state),
+                            settings=self.settings, repo=self.repo, storage=getattr(self, "storage", None),
+                            trace_id=trace_id, simulate_failures=sim_map, current_step_id=step.id, _sim_lock=sim_lock,
                         )
-                        fut = pool.submit(self._run_single_step, run_id=run_id, step=step, tool_ctx=ctx)
-                        futures[fut] = step
-                    for fut in as_completed(futures):
-                        step = futures[fut]
-                        _, state_key, output, err = fut.result()
-                        wave_results.append((step, state_key, output, err))
+                        futures[pool.submit(self._run_single_step, run_id=run_id, step=step, tool_ctx=context)] = step
+                    for future in as_completed(futures):
+                        step = futures[future]
+                        _, state_key, output, error = future.result()
+                        wave_results.append((step, state_key, output, error))
 
             fatal_error: str | None = None
-            for step, state_key, output, err in wave_results:
-                if err is None:
+            for step, state_key, output, error in wave_results:
+                if error is None:
                     if output is not None:
                         state[state_key] = output
                         if step.id != state_key:
                             state[step.id] = output
+                elif step.on_failure == "FAIL_WORKFLOW":
+                    fatal_error = f"Step '{step.id}' ({step.tool}) failed: {error}"
+                elif step.on_failure == "ROUTE_MANUAL_REVIEW":
+                    state["forced_manual_review"] = True
+                    state.setdefault("step_warnings", []).append(
+                        f"Step '{step.id}' failed ({error}); routed to manual review."
+                    )
                 else:
-                    if step.on_failure == "FAIL_WORKFLOW":
-                        fatal_error = f"Step '{step.id}' ({step.tool}) failed: {err}"
-                    elif step.on_failure == "ROUTE_MANUAL_REVIEW":
-                        state["forced_manual_review"] = True
-                        state.setdefault("step_warnings", []).append(
-                            f"Step '{step.id}' failed ({err}); routed to manual review."
-                        )
-                    else:
-                        state.setdefault("step_warnings", []).append(
-                            f"Non-critical step '{step.id}' failed ({err}); continuing."
-                        )
+                    state.setdefault("step_warnings", []).append(
+                        f"Non-critical step '{step.id}' failed ({error}); continuing."
+                    )
 
             self.repo.update_workflow_run(run_id, context=state)
+            rows_after = self.repo.list_step_runs(run_id)
+            statuses_after = {row["step_id"]: row["status"] for row in rows_after}
             self.repo.append_audit(
-                claim_id=claim["id"],
-                actor_id=None,
-                actor_role="SYSTEM",
+                claim_id=claim["id"], actor_id=None, actor_role="SYSTEM",
                 event_type="WORKFLOW_WAVE_CHECKPOINTED",
                 payload={
-                    "run_id": run_id,
-                    "wave_index": wave_index,
-                    "completed_step_ids": [s.id for s, _, output, err in wave_results if err is None and output is not None],
+                    "run_id": run_id, "wave_index": wave_index,
+                    "completed_step_ids": [
+                        step.id for step, _, output, error in wave_results if error is None and output is not None
+                    ],
+                    "skipped_step_ids": [
+                        step.id for step in wave if statuses_after.get(step.id) == StepStatus.SKIPPED.value
+                    ],
                     "trace_id": trace_id,
                 },
                 trace_id=trace_id,
             )
-
             if fatal_error:
                 self.metrics.inc("workflow_run.failed")
-                final_run = self.repo.update_workflow_run(
-                    run_id,
-                    status=WorkflowRunStatus.FAILED.value,
-                    context=state,
-                    error_message=fatal_error,
-                    completed=True,
+                failed = self.repo.update_workflow_run(
+                    run_id, status=WorkflowRunStatus.FAILED.value,
+                    context=state, error_message=fatal_error, completed=True,
                 )
-                final_run["steps"] = self.repo.list_step_runs(run_id)
-                return final_run
+                failed["steps"] = self.repo.list_step_runs(run_id)
+                return failed
 
         self.metrics.inc("workflow_run.completed")
         final_run = self.repo.update_workflow_run(
