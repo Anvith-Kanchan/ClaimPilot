@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 jobs:
-  phase-1-gates:
+  phase-1-and-2-gates:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -25,6 +25,15 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U claimpilot -d claimpilot_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 5s
           --health-timeout 3s
           --health-retries 20
@@ -45,3 +54,9 @@ jobs:
           PYTHONPATH: backend
           TEST_POSTGRES_URL: postgresql://claimpilot:claimpilot-test@127.0.0.1:5432/claimpilot_test
         run: python -m pytest -v -m postgres tests/test_postgres_integration.py
+      - name: Gate 2 - Redis worker integration
+        env:
+          PYTHONPATH: backend
+          TEST_POSTGRES_URL: postgresql://claimpilot:claimpilot-test@127.0.0.1:5432/claimpilot_test
+          TEST_REDIS_URL: redis://127.0.0.1:6379/0
+        run: python -m pytest -v -m redis tests/test_redis_worker_integration.py

@@ -32,6 +32,18 @@ TEST_POSTGRES_URL=postgresql://... PYTHONPATH=backend pytest -v -m postgres
 ```
 PostgreSQL integration tests skip unless TEST_POSTGRES_URL is configured.
 
+## Distributed execution (PostgreSQL + Redis)
+
+The Compose stack runs PostgreSQL 16, Redis 7, the API and a dedicated worker:
+
+```bash
+docker compose up --build
+```
+
+When Redis is configured, claim submission, document uploads and manual retries are queued and return `202 Accepted`; append `?sync=true` for synchronous compatibility. Poll `GET /api/v1/jobs/{job_id}` and `GET /api/v1/claims/{claim_id}/events` to see job state and workflow/audit history. A worker can also be started with `PYTHONPATH=backend python -m claimpilot.worker`.
+
+Workers use Redis Streams consumer groups, DB-backed leases and heartbeats, per-wave checkpoints, idle-message reclamation and a dead-letter stream. SQLite plus synchronous execution remains the default when Redis is not configured.
+
 ## Optional extras
 - OCR: pip install -e ".[ocr]" (also requires system Tesseract/Poppler for scanned files).
 - Development: pip install -e ".[dev]".
@@ -47,4 +59,4 @@ PostgreSQL integration tests skip unless TEST_POSTGRES_URL is configured.
 These demo credentials and rules are not suitable for production. Disable demo seeding and replace local-only secrets before deployment.
 
 ## Scope and safeguards
-The document extraction and vehicle repair figures remain demonstration-grade. No live insurer, garage, surveyor or payment integrations are configured. Financial settlement uses deterministic Decimal rules only; no AI agent may approve/reject a claim or initiate payment. Redis workers, OCR/vision providers, general-purpose workflow branching and the visual DAG studio are planned later phases and are not yet wired up.
+The document extraction and vehicle repair figures remain demonstration-grade. No live insurer, garage, surveyor or payment integrations are configured. Financial settlement uses deterministic Decimal rules only; no AI agent may approve/reject a claim or initiate payment. OCR/vision providers, general-purpose workflow branching and the visual DAG studio remain later phases. The Redis worker is an initial distributed-execution implementation and still needs operational load testing and a security review.

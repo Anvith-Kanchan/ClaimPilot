@@ -2,11 +2,11 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: claimpilot
-      POSTGRES_USER: claimpilot
-      POSTGRES_PASSWORD: claimpilot-local-only
+      POSTGRES_DB: ${POSTGRES_DB:-claimpilot}
+      POSTGRES_USER: ${POSTGRES_USER:-claimpilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-claimpilot-local-only}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U claimpilot -d claimpilot"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-claimpilot} -d ${POSTGRES_DB:-claimpilot}"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -14,22 +14,61 @@ services:
       - postgres_data:/var/lib/postgresql/data
     restart: unless-stopped
 
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+
   claimpilot:
     build: .
     container_name: claimpilot-api
     ports:
       - "8000:8000"
-    environment:
+    environment: &claimpilot_env
       CLAIMPILOT_ENV: production
-      CLAIMPILOT_DB_URL: postgresql://claimpilot:claimpilot-local-only@postgres:5432/claimpilot
-      CLAIMPILOT_JWT_SECRET: local-demo-only-change-before-deploy-6f12b3d9
+      CLAIMPILOT_DB_URL: postgresql://${POSTGRES_USER:-claimpilot}:${POSTGRES_PASSWORD:-claimpilot-local-only}@postgres:5432/${POSTGRES_DB:-claimpilot}
+      CLAIMPILOT_REDIS_URL: redis://redis:6379/0
+      CLAIMPILOT_EXECUTION_MODE: async
+      CLAIMPILOT_REDIS_STREAM: claimpilot:workflow:jobs
+      CLAIMPILOT_REDIS_CONSUMER_GROUP: claimpilot-workers
+      CLAIMPILOT_WORKER_LEASE_SECONDS: "90"
+      CLAIMPILOT_WORKER_HEARTBEAT_SECONDS: "20"
+      CLAIMPILOT_JWT_SECRET: ${CLAIMPILOT_JWT_SECRET:-local-demo-only-change-before-deploy-6f12b3d9}
       CLAIMPILOT_MANUAL_REVIEW_THRESHOLD_INR: "50000"
       CLAIMPILOT_HANDLER_APPROVAL_LIMIT_INR: "100000"
-      CLAIMPILOT_SEED_DEMO: "true"
+      CLAIMPILOT_SEED_DEMO: ${CLAIMPILOT_SEED_DEMO:-true}
       CLAIMPILOT_DB_POOL_MIN_SIZE: "1"
       CLAIMPILOT_DB_POOL_MAX_SIZE: "10"
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - claimpilot_data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  claimpilot-worker:
+    build: .
+    container_name: claimpilot-worker
+    command: ["python", "-m", "claimpilot.worker"]
+    environment: *claimpilot_env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     volumes:
       - claimpilot_data:/app/data
@@ -37,4 +76,5 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:
   claimpilot_data:
