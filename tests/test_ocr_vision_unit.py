@@ -1,10 +1,5 @@
 from __future__ import annotations
 
-import io
-import sys
-from types import SimpleNamespace
-
-import pytest
 from PIL import Image
 
 from claimpilot.ai.ocr_provider import (
