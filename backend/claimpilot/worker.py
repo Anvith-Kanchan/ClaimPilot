@@ -93,8 +93,12 @@ class WorkflowWorker:
         try:
             payload = job.get("payload") or {}
             claim = self.repo.get_claim(job["claim_id"])
-            policy = self.repo.get_policy(payload.get("policy_id") or (claim or {}).get("policy_id"))
-            workflow = self.repo.get_workflow(payload.get("workflow_id") or job["workflow_id"])
+            policy_id = payload.get("policy_id") or (claim or {}).get("policy_id")
+            workflow_id = payload.get("workflow_id") or job.get("workflow_id")
+            if not isinstance(policy_id, str) or not isinstance(workflow_id, str):
+                raise RuntimeError("Workflow job is missing a valid policy or workflow identifier.")
+            policy = self.repo.get_policy(policy_id)
+            workflow = self.repo.get_workflow(workflow_id)
             if not claim or not policy or not workflow:
                 raise RuntimeError("Workflow job references missing claim, policy or workflow.")
             run = self.app.engine.execute_run(
